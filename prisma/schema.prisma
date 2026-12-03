@@ -1,0 +1,102 @@
+// ViralCut AI — Esquema de base de datos
+// SQLite inicialmente. Modular y preparado para escalar.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ===== Proyecto de vídeo =====
+// Representa un vídeo largo o retransmisión que el usuario importa para analizar.
+model Project {
+  id            String   @id @default(cuid())
+  title         String
+  // sourceType: "url" | "upload"
+  sourceType    String   @default("upload")
+  sourceUrl     String?
+  // Ruta relativa al archivo de vídeo original subido
+  sourceFile    String?
+  // Plataforma: youtube, twitch, kick, local, etc.
+  platform      String   @default("local")
+  thumbnailUrl  String?
+  duration      Float    @default(0) // en segundos
+  resolution    String?
+  // Estado: draft, queued, analyzing, analyzed, rendering, done, error
+  status        String   @default("draft")
+  progress      Int      @default(0) // 0-100
+  currentStage  String?
+  // Configuración de análisis en JSON
+  // { contentType, numClips, minDuration, maxDuration, outputFormat, prioritize }
+  analysisConfig String?
+  // Tipo de contenido prioritario: gaming, podcast, entrevista, etc.
+  contentType   String?
+  // Idioma detectado/asignado
+  language      String   @default("es")
+  // Mensaje de error si lo hay
+  errorMessage  String?
+  // Métricas
+  momentsCount  Int      @default(0)
+  clipsCount    Int      @default(0)
+
+  clips         Clip[]
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([status])
+  @@index([createdAt])
+}
+
+// ===== Clip generado =====
+// Un momento seleccionado por la IA y recortado del proyecto.
+model Clip {
+  id            String   @id @default(cuid())
+  projectId     String
+  project       Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  // Tiempos en segundos
+  startTime     Float
+  endTime       Float
+  duration      Float
+  // Puntuación de viralidad 0-100
+  viralScore    Int      @default(0)
+  // Descripción automática del momento
+  description   String
+  // Categoría: humor, sorpresa, emocion, accion, frase, etc.
+  category      String   @default("general")
+  // Texto de la transcripción del fragmento
+  transcript    String?
+  // Ruta al archivo de clip renderizado
+  outputFile    String?
+  // Miniatura del clip
+  thumbnailUrl  String?
+  // Formato: 9:16, 1:1, 16:9
+  aspectRatio   String   @default("9:16")
+  // Resolución objetivo
+  resolution    String   @default("1080x1920")
+  // Subtítulos en JSON: [{ start, end, text }]
+  subtitles     String?
+  // Estado del clip: pending, ready, rendering, edited, exported
+  status        String   @default("pending")
+  // Configuración de edición del usuario en JSON
+  editConfig    String?
+  // Si el usuario lo ha seleccionado para exportar en lote
+  selected      Boolean  @default(false)
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([projectId])
+  @@index([viralScore])
+}
+
+// ===== Configuración global =====
+// Almacenamiento clave-valor para preferencias de la aplicación.
+model Setting {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
+}

@@ -29,6 +29,7 @@ import {
 
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/lib/store";
+import { createLocalProject } from "@/lib/local-db";
 import { toast } from "@/components/ui/sonner";
 import {
   detectPlatform,
@@ -379,22 +380,48 @@ export function NewProjectView() {
 
     setSubmitting(true);
     try {
-      const res = await fetch("/api/projects", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+      // Detectar si es YouTube para extraer el ID
+      const ytMatch = url ? url.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/|youtube\.com\/shorts\/)([a-zA-Z0-9_-]{11})/) : null;
+      const ytId = ytMatch ? ytMatch[1] : null;
+
+      // Construir el análisis config con youtubeId si aplica
+      const analysisConfigWithYt = {
+        contentType,
+        numClips,
+        minDuration,
+        maxDuration,
+        outputFormat,
+        autoSubtitles,
+        language,
+        ...(ytId ? { youtubeId: ytId } : {}),
+      };
+
+      // CREAR DIRECTAMENTE EN LOCALSTORAGE (funciona en Vercel sin DB)
+      const project = createLocalProject({
+        title: title.trim(),
+        sourceType: sourceFile ? "upload" : "url",
+        sourceUrl: sourceFile ? null : url,
+        sourceFile: sourceFile ?? null,
+        thumbnailUrl: ytId
+          ? `https://img.youtube.com/vi/${ytId}/maxresdefault.jpg`
+          : uploadMeta.thumbnail ?? null,
+        duration: uploadMeta.duration ?? (ytId ? 600 : 0),
+        resolution: uploadMeta.resolution ?? null,
+        platform: ytId ? "youtube" : "local",
+        contentType,
+        analysisConfig: JSON.stringify(analysisConfigWithYt),
+        status: "queued",
+        progress: 0,
+        currentStage: "downloading",
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "No se pudo crear el proyecto.");
-      }
-      const project = data.project as Project;
+
       upsertProject(project);
       navigate("processing", { projectId: project.id });
       toast.success("Proyecto creado", {
         description: "Iniciando análisis del vídeo...",
       });
     } catch (err) {
+      console.error("Error al crear proyecto:", err);
       toast.error("Error al crear el proyecto", {
         description: err instanceof Error ? err.message : "Error desconocido.",
       });

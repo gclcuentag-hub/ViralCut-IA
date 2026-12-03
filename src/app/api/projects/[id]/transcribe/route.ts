@@ -5,20 +5,31 @@ import path from "path";
 import { UPLOADS_DIR } from "@/lib/storage";
 import { extractAudio } from "@/lib/ffmpeg";
 import { transcribeAudio, type TranscriptionSegment } from "@/lib/transcribe";
+import { isVercel } from "@/lib/env";
 
 // Transcripción puede tardar; permitir hasta 5 minutos
 export const maxDuration = 300;
 
 /**
  * POST /api/projects/[id]/transcribe
- * FASE 2: Extrae el audio del vídeo y lo transcribe con faster-whisper.
- * Guarda la transcripción en el proyecto (análisis extendido) y devuelve
- * los segmentos para que el cliente los muestre.
+ * FASE 2: Extrae el audio del vídeo y lo transcribe con Vosk.
+ * NOTA: En Vercel, no hay Python ni FFmpeg. La transcripción no está disponible.
  */
 export async function POST(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  if (isVercel) {
+    return NextResponse.json(
+      {
+        error:
+          "La transcripción automática no está disponible en este despliegue (Vercel). Ejecuta el proyecto en local/VPS para transcribir con Vosk.",
+        segments: [],
+        language: "es",
+      },
+      { status: 200 }
+    );
+  }
   try {
     const { id } = await params;
     const project = await db.project.findUnique({ where: { id } });

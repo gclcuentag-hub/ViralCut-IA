@@ -12,13 +12,26 @@ import {
   getVideoDuration,
   getVideoResolution,
 } from "@/lib/ffmpeg";
+import { isVercel } from "@/lib/env";
 
 /**
  * POST /api/upload — sube un archivo de vídeo al almacenamiento local.
  * Recibe multipart/form-data con campo "file".
  * Genera una miniatura y extrae metadatos (duración, resolución) con FFmpeg.
+ * NOTA: En Vercel, el almacenamiento local no está disponible. Usar URL.
  */
 export async function POST(req: NextRequest) {
+  // Vercel no permite escritura en filesystem ni tiene FFmpeg
+  if (isVercel) {
+    return NextResponse.json(
+      {
+        error:
+          "La subida de archivos no está disponible en este despliegue (Vercel). Usa una URL de YouTube o ejecuta el proyecto en local/VPS para procesar vídeos subidos.",
+      },
+      { status: 501 }
+    );
+  }
+
   try {
     await ensureStorageDirs();
     const formData = await req.formData();

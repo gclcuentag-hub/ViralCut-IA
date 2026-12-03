@@ -137,10 +137,23 @@ export async function POST(req: NextRequest) {
     });
 
     return NextResponse.json({ project }, { status: 201 });
-  } catch (err) {
+  } catch (err: any) {
     console.error("Error creando proyecto:", err);
+
+    // Detectar errores específicos de Prisma/conexión
+    const errorMsg = err?.message || "";
+    let userError = "No se pudo crear el proyecto.";
+
+    if (errorMsg.includes("DATABASE_URL") || errorMsg.includes("Can't reach database server")) {
+      userError = "Error de base de datos. Si estás en Vercel, configura la variable de entorno DATABASE_URL con una conexión PostgreSQL (Neon, Supabase). Ver README.md.";
+    } else if (errorMsg.includes("PrismaClientInitializationError")) {
+      userError = "No se pudo conectar a la base de datos. Configura DATABASE_URL en las variables de entorno de Vercel.";
+    } else if (errorMsg.includes("relation") && errorMsg.includes("does not exist")) {
+      userError = "La base de datos no está inicializada. Ejecuta las migraciones de Prisma (npx prisma db push).";
+    }
+
     return NextResponse.json(
-      { error: "No se pudo crear el proyecto." },
+      { error: userError, detail: process.env.NODE_ENV === 'development' ? errorMsg : undefined },
       { status: 500 }
     );
   }

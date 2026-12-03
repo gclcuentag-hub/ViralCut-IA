@@ -6,6 +6,7 @@ import { UPLOADS_DIR } from "@/lib/storage";
 import { generateThumbnail, cutClipVertical } from "@/lib/ffmpeg";
 import type { TranscriptionSegment } from "@/lib/transcribe";
 import type { AIMoment } from "@/lib/ai-analysis";
+import { isVercel } from "@/lib/env";
 
 const DESCRIPTIONS = [
   "Reacción inesperada del streamer",

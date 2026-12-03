@@ -30,6 +30,7 @@ import {
 } from "lucide-react";
 
 import { useAppStore } from "@/lib/store";
+import { updateLocalProject } from "@/lib/local-db";
 import { cn } from "@/lib/utils";
 import { toast } from "@/components/ui/sonner";
 import {
@@ -327,7 +328,8 @@ export function ProcessingView() {
       }
 
       // ===== Etapa de descarga (0% - 12%) =====
-      // FASE 2: Para proyectos URL, descargar el vídeo real con yt-dlp.
+      // Para YouTube: avanzar directamente (se previsualiza via embed)
+      // Para otros: intentar API de descarga (solo local)
       if (
         latest.progress < 12 &&
         !downloadTriggeredRef.current &&
@@ -335,40 +337,74 @@ export function ProcessingView() {
         !latest.sourceFile
       ) {
         downloadTriggeredRef.current = true;
-        updateProject(latest.id, {
-          currentStage: "downloading",
-          status: "analyzing",
-        });
 
-        (async () => {
+        // Detectar YouTube
+        let ytId: string | null = null;
+        if (latest.analysisConfig) {
           try {
-            const res = await fetch(
-              `/api/projects/${latest.id}/download`,
-              { method: "POST" }
-            );
-            const data = await res.json();
-            if (!res.ok) throw new Error(data.error || "Error");
-            // Actualizar el proyecto con el archivo descargado
+            ytId = JSON.parse(latest.analysisConfig).youtubeId ?? null;
+          } catch {
+            // ignorar
+          }
+        }
+        if (!ytId && latest.sourceUrl) {
+          const m = latest.sourceUrl.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/|youtube\.com\/shorts\/)([a-zA-Z0-9_-]{11})/);
+          if (m) ytId = m[1];
+        }
+
+        if (ytId) {
+          // YouTube: avanzar directamente sin descargar
+          updateProject(latest.id, {
+            currentStage: "downloading",
+            status: "analyzing",
+          });
+          updateLocalProject(latest.id, {
+            thumbnailUrl: `https://img.youtube.com/vi/${ytId}/maxresdefault.jpg`,
+          });
+          // Pequeña pausa para simular descarga
+          setTimeout(() => {
             updateProject(latest.id, {
-              sourceFile: data.sourceFile,
-              thumbnailUrl: data.thumbnail,
-              duration: data.duration,
-              resolution: data.resolution,
-              title: data.title || latest.title,
               progress: 12,
               currentStage: "extracting-audio",
               status: "analyzing",
+              thumbnailUrl: `https://img.youtube.com/vi/${ytId}/maxresdefault.jpg`,
             });
-          } catch (err) {
-            console.error("Error descargando vídeo:", err);
-            updateProject(latest.id, {
-              status: "error",
-              errorMessage:
-                "No se pudo descargar el vídeo. YouTube puede bloquear descargas desde servidores cloud. Prueba a subir el archivo manualmente.",
-              currentStage: null,
-            });
-          }
-        })();
+          }, 800);
+        } else {
+          // No es YouTube: intentar API de descarga (solo local)
+          updateProject(latest.id, {
+            currentStage: "downloading",
+            status: "analyzing",
+          });
+          (async () => {
+            try {
+              const res = await fetch(
+                `/api/projects/${latest.id}/download`,
+                { method: "POST" }
+              );
+              const data = await res.json();
+              if (!res.ok) throw new Error(data.error || "Error");
+              updateProject(latest.id, {
+                sourceFile: data.sourceFile,
+                thumbnailUrl: data.thumbnail,
+                duration: data.duration,
+                resolution: data.resolution,
+                title: data.title || latest.title,
+                progress: 12,
+                currentStage: "extracting-audio",
+                status: "analyzing",
+              });
+            } catch (err) {
+              console.error("API de descarga no disponible:", err);
+              updateProject(latest.id, {
+                status: "error",
+                errorMessage:
+                  "No se pudo descargar el vídeo. Para vídeos que no son de YouTube, ejecuta la app en local.",
+                currentStage: null,
+              });
+            }
+          })();
+        }
         return;
       }
 
@@ -487,29 +523,30 @@ export function ProcessingView() {
       const nextStage = stageForProgress(nextProgress);
 
       if (nextProgress >= 100) {
-        // Marcamos como "rendering" mientras el servidor genera los clips.
+        // Marcamos como "rendering" mientras se generan los clips.
         updateProject(latest.id, {
           progress: 100,
           currentStage: "rendering",
           status: "rendering",
         });
 
-        // Llamamos al endpoint que genera clips reales con FFmpeg.
+        // Generar clips directamente en localStorage (funciona en Vercel)
         (async () => {
           try {
-            const res = await fetch(
-              `/api/projects/${latest.id}/generate-mock-clips`,
-              { method: "POST" }
-            );
-            const data = await res.json();
-            if (!res.ok) throw new Error(data.error || "Error");
-            const serverClips = (data.clips ?? []) as Clip[];
-            setClips(serverClips);
-            const momentsCount = transcriptSegments.length || serverClips.length;
+            const { generateYouTubeClips } = await import("@/lib/local-db");
+            const localClips = generateYouTubeClips(latest);
+            setClips(localClips);
+            updateLocalProject(latest.id, {
+              status: "done",
+              progress: 100,
+              currentStage: null,
+              momentsCount: localClips.length,
+              clipsCount: localClips.length,
+            });
             updateProject(latest.id, {
               status: "analyzed",
-              momentsCount,
-              clipsCount: serverClips.length,
+              momentsCount: localClips.length,
+              clipsCount: localClips.length,
               currentStage: null,
             });
           } catch (err) {

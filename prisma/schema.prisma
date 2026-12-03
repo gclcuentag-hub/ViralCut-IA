@@ -1,5 +1,6 @@
 // ViralCut AI — Esquema de base de datos
-// SQLite inicialmente. Modular y preparado para escalar.
+// Local: SQLite (simple, sin configuración)
+// Vercel: el script vercel-build.js cambia automáticamente a PostgreSQL
 
 generator client {
   provider = "prisma-client-js"

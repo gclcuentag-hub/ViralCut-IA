@@ -12,6 +12,9 @@ interface AppState {
   projects: Project[];
   clips: Clip[];
   isLoadingProjects: boolean;
+  // Estado de ffmpeg.wasm
+  ffmpegLoading: boolean;
+  ffmpegReady: boolean;
   // Acciones de navegación
   navigate: (view: ViewId, opts?: { projectId?: string; clipId?: string }) => void;
   // Acciones de datos
@@ -19,9 +22,13 @@ interface AppState {
   setClips: (clips: Clip[]) => void;
   upsertProject: (project: Project) => void;
   upsertClip: (clip: Clip) => void;
+  upsertClips: (clips: Clip[]) => void;
   removeProject: (id: string) => void;
   updateProject: (id: string, patch: Partial<Project>) => void;
+  updateClip: (id: string, patch: Partial<Clip>) => void;
   setLoadingProjects: (loading: boolean) => void;
+  setFFmpegLoading: (loading: boolean) => void;
+  setFFmpegReady: (ready: boolean) => void;
 }
 
 export const useAppStore = create<AppState>((set) => ({
@@ -31,6 +38,8 @@ export const useAppStore = create<AppState>((set) => ({
   projects: [],
   clips: [],
   isLoadingProjects: false,
+  ffmpegLoading: false,
+  ffmpegReady: false,
 
   navigate: (view, opts) =>
     set({
@@ -41,6 +50,7 @@ export const useAppStore = create<AppState>((set) => ({
 
   setProjects: (projects) => set({ projects }),
   setClips: (clips) => set({ clips }),
+
   upsertProject: (project) =>
     set((state) => {
       const exists = state.projects.some((p) => p.id === project.id);
@@ -59,6 +69,12 @@ export const useAppStore = create<AppState>((set) => ({
           : [clip, ...state.clips],
       };
     }),
+  upsertClips: (newClips) =>
+    set((state) => {
+      const map = new Map(state.clips.map((c) => [c.id, c]));
+      for (const clip of newClips) map.set(clip.id, clip);
+      return { clips: Array.from(map.values()) };
+    }),
   removeProject: (id) =>
     set((state) => ({
       projects: state.projects.filter((p) => p.id !== id),
@@ -67,8 +83,16 @@ export const useAppStore = create<AppState>((set) => ({
   updateProject: (id, patch) =>
     set((state) => ({
       projects: state.projects.map((p) =>
-        p.id === id ? { ...p, ...patch } : p
+        p.id === id ? { ...p, ...patch, updatedAt: new Date().toISOString() } : p
+      ),
+    })),
+  updateClip: (id, patch) =>
+    set((state) => ({
+      clips: state.clips.map((c) =>
+        c.id === id ? { ...c, ...patch, updatedAt: new Date().toISOString() } : c
       ),
     })),
   setLoadingProjects: (isLoadingProjects) => set({ isLoadingProjects }),
+  setFFmpegLoading: (ffmpegLoading) => set({ ffmpegLoading }),
+  setFFmpegReady: (ffmpegReady) => set({ ffmpegReady }),
 }));

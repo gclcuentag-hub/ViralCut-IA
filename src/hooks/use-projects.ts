@@ -8,11 +8,11 @@ import {
   getLocalClips,
   saveLocalProjects,
   saveLocalClips,
-  seedLocalData,
+  saveLocalClip,
 } from "@/lib/local-db";
 
-/** Hook que carga los proyectos al montar.
- *  Usa localStorage (funciona en Vercel sin base de datos). */
+/** Hook que carga los proyectos desde localStorage al montar.
+ *  Arquitectura 100% client-side: no necesita API. */
 export function useProjects() {
   const projects = useAppStore((s) => s.projects);
   const setProjects = useAppStore((s) => s.setProjects);
@@ -22,36 +22,11 @@ export function useProjects() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      // Primero intentar cargar desde localStorage
-      let localProjects = getLocalProjects();
-
-      // Si no hay datos locales, hacer seed
-      if (localProjects.length === 0) {
-        seedLocalData();
-        localProjects = getLocalProjects();
-      }
-
-      // Intentar también cargar desde la API (si está disponible en local)
-      try {
-        const res = await fetch("/api/projects", { cache: "no-store" });
-        if (res.ok) {
-          const data = (await res.json()) as { projects: Project[] };
-          if (data.projects && data.projects.length > 0) {
-            // Combinar: API (local con DB) + localStorage (Vercel)
-            const apiIds = new Set(data.projects.map((p) => p.id));
-            const localOnly = localProjects.filter((p) => !apiIds.has(p.id));
-            setProjects([...data.projects, ...localOnly]);
-            return;
-          }
-        }
-      } catch {
-        // API no disponible (Vercel), usar solo localStorage
-      }
-
+      const localProjects = getLocalProjects();
       setProjects(localProjects);
     } catch (err) {
       console.error("Error cargando proyectos:", err);
-      setProjects(getLocalProjects());
+      setProjects([]);
     } finally {
       setLoading(false);
     }
@@ -70,25 +45,7 @@ export function useAllClips() {
   const setClips = useAppStore((s) => s.setClips);
 
   const load = useCallback(async () => {
-    // Cargar desde localStorage
     const localClips = getLocalClips();
-
-    // Intentar también desde la API
-    try {
-      const res = await fetch("/api/clips?limit=200", { cache: "no-store" });
-      if (res.ok) {
-        const data = (await res.json()) as { clips: Clip[] };
-        if (data.clips && data.clips.length > 0) {
-          const apiIds = new Set(data.clips.map((c) => c.id));
-          const localOnly = localClips.filter((c) => !apiIds.has(c.id));
-          setClips([...data.clips, ...localOnly]);
-          return;
-        }
-      }
-    } catch {
-      // API no disponible
-    }
-
     setClips(localClips);
   }, [setClips]);
 
@@ -106,9 +63,11 @@ export function useProjectClips(projectId: string | null) {
 
   const load = useCallback(async () => {
     if (!projectId) {
+      setClips([]);
       return;
     }
-    // Los clips ya están cargados en el store global via useAllClips
+    const all = getLocalClips();
+    setClips(all.filter((c) => c.projectId === projectId));
   }, [projectId, setClips]);
 
   useEffect(() => {
@@ -116,4 +75,40 @@ export function useProjectClips(projectId: string | null) {
   }, [load]);
 
   return { clips, reload: load };
+}
+
+/** Persiste un clip en localStorage + actualiza el store. */
+export function useSaveClip() {
+  const upsertClip = useAppStore((s) => s.upsertClip);
+  return useCallback(
+    (clip: Clip) => {
+      saveLocalClip(clip);
+      upsertClip(clip);
+    },
+    [upsertClip]
+  );
+}
+
+/** Persiste el array completo de proyectos y actualiza el store. */
+export function useSaveProjects() {
+  const setProjects = useAppStore((s) => s.setProjects);
+  return useCallback(
+    (projects: Project[]) => {
+      saveLocalProjects(projects);
+      setProjects(projects);
+    },
+    [setProjects]
+  );
+}
+
+/** Persiste el array completo de clips y actualiza el store. */
+export function useSaveClips() {
+  const setClips = useAppStore((s) => s.setClips);
+  return useCallback(
+    (clips: Clip[]) => {
+      saveLocalClips(clips);
+      setClips(clips);
+    },
+    [setClips]
+  );
 }

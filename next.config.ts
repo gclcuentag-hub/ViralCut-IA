@@ -1,13 +1,15 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  // Vercel usa su propio sistema de build; standalone solo para self-hosting
-  ...(process.env.VERCEL ? {} : { output: "standalone" }),
-  /* config options here */
-  typescript: {
-    ignoreBuildErrors: true,
+  reactStrictMode: true,
+  // Silenciar el warning de Turbopack al declarar config vacía
+  turbopack: {},
+  // Permitir cargas grandes en las API routes (chunks de audio)
+  experimental: {
+    serverActions: {
+      bodySizeLimit: "10mb",
+    },
   },
-  reactStrictMode: false,
 };
 
 export default nextConfig;

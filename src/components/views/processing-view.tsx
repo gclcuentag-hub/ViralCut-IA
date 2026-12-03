@@ -1,16 +1,15 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState, useCallback } from "react";
 import {
   AlertCircle,
-  AlertTriangle,
   ArrowLeft,
   Brain,
-  Calendar,
   CheckCircle2,
   Circle,
   Clock,
   Download,
+  Upload,
   AudioLines,
   Mic,
   Film,
@@ -18,48 +17,54 @@ import {
   Scissors,
   Video,
   Loader2,
-  Youtube,
-  Twitch,
-  Gamepad2,
-  FileVideo,
-  Link as LinkIcon,
   RotateCcw,
   Sparkles,
-  Upload,
   type LucideIcon,
 } from "lucide-react";
 
 import { useAppStore } from "@/lib/store";
-import { updateLocalProject } from "@/lib/local-db";
+import {
+  updateLocalProject,
+  createLocalClip,
+  saveLocalClip,
+  deleteLocalClipsByProject,
+  getLocalProject,
+} from "@/lib/local-db";
+import { getVideoBlob, saveClipBlob, saveVideoBlob } from "@/lib/idb-storage";
+import { loadFFmpeg, getVideoMetadata } from "@/lib/ffmpeg-wasm";
+import {
+  transcribeVideo,
+  analyzeMoments,
+  generateHeuristicMoments,
+  type TranscribeProgress,
+} from "@/lib/ai-moments";
+import { segmentsToCues, cuesToASS } from "@/lib/subtitles";
 import { cn } from "@/lib/utils";
 import { toast } from "@/components/ui/sonner";
 import {
   formatDuration,
-  formatRelativeDate,
   getProjectStatusLabel,
   getProjectStatusColor,
 } from "@/lib/format";
 import {
   PROCESSING_STAGES,
-  MOMENT_CATEGORIES,
+  SUBTITLE_STYLES,
+  type AIMoment,
   type AnalysisConfig,
   type Clip,
-  type Platform,
   type Project,
+  type TranscriptResult,
+  type TranscriptSegment,
+  type SubtitleCue,
 } from "@/lib/types";
 
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
+import { Progress } from "@/components/ui/progress";
 import { Separator } from "@/components/ui/separator";
-import { EmptyState } from "@/components/shared";
 import { YouTubePlayer } from "@/components/youtube-player";
 
-/* ============================================================ */
-/* Constantes                                                   */
-/* ============================================================ */
-
-/** Mapa de icono lucide por clave de icono de etapa. */
 const STAGE_ICONS: Record<string, LucideIcon> = {
   download: Download,
   audio: AudioLines,
@@ -71,1071 +76,656 @@ const STAGE_ICONS: Record<string, LucideIcon> = {
   video: Video,
 };
 
-/** Mapa de icono por plataforma. */
-const PLATFORM_ICON: Record<Platform, LucideIcon> = {
-  youtube: Youtube,
-  twitch: Twitch,
-  kick: Gamepad2,
-  local: FileVideo,
-  other: LinkIcon,
-};
+type StageStatus = "pending" | "active" | "done" | "error";
 
-/** Etiqueta legible por plataforma. */
-const PLATFORM_LABEL: Record<Platform, string> = {
-  youtube: "YouTube",
-  twitch: "Twitch",
-  kick: "Kick",
-  local: "Archivo local",
-  other: "Archivo de vídeo",
-};
-
-/** Color de badge por plataforma. */
-const PLATFORM_BADGE_COLOR: Record<Platform, string> = {
-  youtube: "border-red-500/30 bg-red-500/10 text-red-400",
-  twitch: "border-violet-500/30 bg-violet-500/10 text-violet-400",
-  kick: "border-emerald-500/30 bg-emerald-500/10 text-emerald-400",
-  local: "border-blue-500/30 bg-blue-500/10 text-blue-400",
-  other: "border-blue-500/30 bg-blue-500/10 text-blue-400",
-};
-
-/** Etiqueta de tipo de origen. */
-const SOURCE_TYPE_LABEL: Record<string, string> = {
-  url: "URL",
-  upload: "Archivo subido",
-};
-
-/**
- * Umbrales de progreso por etapa (FASE 1 — simulación).
- * 0–12 downloading, 12–25 extracting-audio, 25–45 transcribing,
- * 45–60 detecting-scenes, 60–80 analyzing, 80–88 scoring,
- * 88–95 selecting, 95–100 rendering.
- */
-const STAGE_THRESHOLDS: { stage: string; max: number }[] = [
-  { stage: "downloading", max: 12 },
-  { stage: "extracting-audio", max: 25 },
-  { stage: "transcribing", max: 45 },
-  { stage: "detecting-scenes", max: 60 },
-  { stage: "analyzing", max: 80 },
-  { stage: "scoring", max: 88 },
-  { stage: "selecting", max: 95 },
-  { stage: "rendering", max: 100 },
-];
-
-/** Retrasos escalonados para las barras de la onda de audio. */
-const AUDIO_BAR_DELAYS = [0, 150, 300, 450, 600];
-
-/** Pool de descripciones para los clips de ejemplo. */
-const MOCK_DESCRIPTIONS = [
-  "Reacción inesperada del streamer",
-  "Frase polémica durante la conversación",
-  "Momento especialmente divertido",
-  "Clímax emocional del podcast",
-  "Jugada espectacular",
-  "Confesión sorprendente",
-  "Risa incontrolable",
-  "Debate tenso",
-  "Anécdota memorable",
-  "Golpe de efecto",
-];
-
-/** Pool de transcripciones cortas para los clips de ejemplo. */
-const MOCK_TRANSCRIPTS = [
-  "Esto es lo más increíble que he visto en mucho tiempo.",
-  "No me lo puedo creer, ¡mira esto!",
-  "Aquí es donde la conversación se pone realmente interesante.",
-  "Ese momento lo recordaré para siempre.",
-  "Esta parte tiene todo lo que necesita para ser viral.",
-  "La reacción del público lo dice todo.",
-  "Justo aquí es donde cambia todo el debate.",
-  "Esta frase se va a compartir en redes todo el día.",
-];
-
-/** Resolución por defecto según relación de aspecto. */
-const RESOLUTION_BY_RATIO: Record<string, string> = {
-  "9:16": "1080x1920",
-  "1:1": "1080x1080",
-  "16:9": "1920x1080",
-};
-
-/* ============================================================ */
-/* Helpers                                                      */
-/* ============================================================ */
-
-/** Devuelve el id de etapa correspondiente a un valor de progreso. */
-function stageForProgress(progress: number): string {
-  for (const t of STAGE_THRESHOLDS) {
-    if (progress < t.max) return t.stage;
-  }
-  return "rendering";
+interface StageState {
+  id: string;
+  label: string;
+  status: StageStatus;
+  progress: number; // 0-100
+  detail?: string;
 }
-
-/** Devuelve la etiqueta legible de una etapa. */
-function stageLabel(stageId: string | null): string {
-  if (!stageId) return "Iniciando";
-  const found = PROCESSING_STAGES.find((s) => s.id === stageId);
-  return found ? found.label : stageId;
-}
-
-/** Parsea el JSON de analysisConfig de forma segura. */
-function parseAnalysisConfig(raw: string | null): AnalysisConfig | null {
-  if (!raw) return null;
-  try {
-    return JSON.parse(raw) as AnalysisConfig;
-  } catch {
-    return null;
-  }
-}
-
-/** Genera clips de ejemplo (FASE 1) para un proyecto completado. */
-function generateMockClips(project: Project, count: number): Clip[] {
-  const maxStart = project.duration > 0 ? project.duration : 3600;
-  const cfg = parseAnalysisConfig(project.analysisConfig);
-  const aspectRatio = cfg?.outputFormat ?? "9:16";
-  const resolution = RESOLUTION_BY_RATIO[aspectRatio] ?? "1080x1920";
-  const categories = Object.keys(MOMENT_CATEGORIES);
-  const now = new Date().toISOString();
-
-  const clips: Clip[] = [];
-  for (let i = 0; i < count; i++) {
-    const duration = 15 + Math.floor(Math.random() * 76); // 15..90
-    const safeMax = Math.max(1, maxStart - duration);
-    const startTime = Math.floor(Math.random() * safeMax);
-    const endTime = startTime + duration;
-    const viralScore = 45 + Math.floor(Math.random() * 54); // 45..98
-    const description =
-      MOCK_DESCRIPTIONS[Math.floor(Math.random() * MOCK_DESCRIPTIONS.length)];
-    const category = categories[Math.floor(Math.random() * categories.length)];
-    const transcript =
-      MOCK_TRANSCRIPTS[Math.floor(Math.random() * MOCK_TRANSCRIPTS.length)];
-
-    clips.push({
-      id: `mock-${i}-${Math.random().toString(36).slice(2, 9)}`,
-      projectId: project.id,
-      startTime,
-      endTime,
-      duration,
-      viralScore,
-      description,
-      category,
-      transcript,
-      outputFile: null,
-      thumbnailUrl: null,
-      aspectRatio,
-      resolution,
-      subtitles: null,
-      editConfig: null,
-      status: "ready",
-      selected: false,
-      createdAt: now,
-      updatedAt: now,
-    });
-  }
-  return clips.sort((a, b) => b.viralScore - a.viralScore);
-}
-
-/* ============================================================ */
-/* Componente principal                                         */
-/* ============================================================ */
 
 export function ProcessingView() {
-  const activeProjectId = useAppStore((s) => s.activeProjectId);
-  const projects = useAppStore((s) => s.projects);
-  const clips = useAppStore((s) => s.clips);
-  const updateProject = useAppStore((s) => s.updateProject);
-  const upsertProject = useAppStore((s) => s.upsertProject);
-  const setClips = useAppStore((s) => s.setClips);
   const navigate = useAppStore((s) => s.navigate);
+  const activeProjectId = useAppStore((s) => s.activeProjectId);
+  const upsertProject = useAppStore((s) => s.upsertProject);
+  const upsertClips = useAppStore((s) => s.upsertClips);
+  const setFFmpegLoading = useAppStore((s) => s.setFFmpegLoading);
+  const setFFmpegReady = useAppStore((s) => s.setFFmpegReady);
 
-  // Cargar el proyecto desde la API al montar (por si acabamos de navegar)
+  const [project, setProject] = useState<Project | null>(null);
+  const [stages, setStages] = useState<StageState[]>([]);
+  const [overallProgress, setOverallProgress] = useState(0);
+  const [moments, setMoments] = useState<AIMoment[]>([]);
+  const [clips, setClips] = useState<Clip[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [videoURL, setVideoURL] = useState<string | null>(null);
+  const [processing, setProcessing] = useState(false);
+  const [ffmpegLoadingMsg, setFfmpegLoadingMsg] = useState<string | null>(null);
+  const [transcriptPreview, setTranscriptPreview] = useState<string | null>(null);
+  const startedRef = useRef(false);
+
+  // ============ Cargar el proyecto activo ============
   useEffect(() => {
-    if (!activeProjectId) return;
-    fetch(`/api/projects/${activeProjectId}`, { cache: "no-store" })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (data?.project) upsertProject(data.project);
-      })
-      .catch(() => {});
-  }, [activeProjectId, upsertProject]);
-
-  // Guard para que la simulación solo arranque una vez por proyecto
-  // (evita intervals duplicados en re-renders o StrictMode).
-  const simulationStartedRef = useRef<string | null>(null);
-  // Estado de transcripción real
-  const transcribeTriggeredRef = useRef(false);
-  const aiAnalyzeTriggeredRef = useRef(false);
-  const downloadTriggeredRef = useRef(false);
-  const [transcriptSegments, setTranscriptSegments] = useState<
-    Array<{ start: number; end: number; text: string }>
-  >([]);
-  // Estado del análisis con IA
-  const [aiMoments, setAiMoments] = useState<
-    Array<{
-      start: number;
-      end: number;
-      description: string;
-      viralScore: number;
-      category: string;
-      reason: string;
-    }>
-  >([]);
-  const [aiSummary, setAiSummary] = useState<string | null>(null);
-
-  // Buscamos el proyecto activo en el store del cliente.
-  const project = activeProjectId
-    ? (projects.find((p) => p.id === activeProjectId) ?? null)
-    : null;
-  const projectStatus = project?.status;
-
-  /* ---------------------------------------------------------- */
-  /* FASE 2 — Procesamiento real con transcripción Whisper      */
-  /* ---------------------------------------------------------- */
-  useEffect(() => {
-    if (!activeProjectId) return;
-
-    const current = useAppStore
-      .getState()
-      .projects.find((p) => p.id === activeProjectId);
-    if (!current) return;
-    if (current.status !== "queued" && current.status !== "analyzing") return;
-    if (current.progress >= 100) return;
-
-    if (simulationStartedRef.current === activeProjectId) return;
-    simulationStartedRef.current = activeProjectId;
-    transcribeTriggeredRef.current = false;
-    aiAnalyzeTriggeredRef.current = false;
-    downloadTriggeredRef.current = false;
-
-    const interval = setInterval(() => {
-      const latest = useAppStore
-        .getState()
-        .projects.find((p) => p.id === activeProjectId);
-
-      if (!latest) {
-        clearInterval(interval);
-        simulationStartedRef.current = null;
-        return;
-      }
-
-      if (
-        latest.progress >= 100 ||
-        latest.status === "analyzed" ||
-        latest.status === "done" ||
-        latest.status === "error"
-      ) {
-        clearInterval(interval);
-        simulationStartedRef.current = null;
-        return;
-      }
-
-      // ===== Etapa de descarga (0% - 12%) =====
-      // Para YouTube: avanzar directamente (se previsualiza via embed)
-      // Para otros: intentar API de descarga (solo local)
-      if (
-        latest.progress < 12 &&
-        !downloadTriggeredRef.current &&
-        latest.sourceType === "url" &&
-        !latest.sourceFile
-      ) {
-        downloadTriggeredRef.current = true;
-
-        // Detectar YouTube
-        let ytId: string | null = null;
-        if (latest.analysisConfig) {
-          try {
-            ytId = JSON.parse(latest.analysisConfig).youtubeId ?? null;
-          } catch {
-            // ignorar
-          }
-        }
-        if (!ytId && latest.sourceUrl) {
-          const m = latest.sourceUrl.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/|youtube\.com\/shorts\/)([a-zA-Z0-9_-]{11})/);
-          if (m) ytId = m[1];
-        }
-
-        if (ytId) {
-          // YouTube: avanzar directamente sin descargar
-          updateProject(latest.id, {
-            currentStage: "downloading",
-            status: "analyzing",
-          });
-          updateLocalProject(latest.id, {
-            thumbnailUrl: `https://img.youtube.com/vi/${ytId}/maxresdefault.jpg`,
-          });
-          // Pequeña pausa para simular descarga
-          setTimeout(() => {
-            updateProject(latest.id, {
-              progress: 12,
-              currentStage: "extracting-audio",
-              status: "analyzing",
-              thumbnailUrl: `https://img.youtube.com/vi/${ytId}/maxresdefault.jpg`,
-            });
-          }, 800);
-        } else {
-          // No es YouTube: intentar API de descarga (solo local)
-          updateProject(latest.id, {
-            currentStage: "downloading",
-            status: "analyzing",
-          });
-          (async () => {
-            try {
-              const res = await fetch(
-                `/api/projects/${latest.id}/download`,
-                { method: "POST" }
-              );
-              const data = await res.json();
-              if (!res.ok) throw new Error(data.error || "Error");
-              updateProject(latest.id, {
-                sourceFile: data.sourceFile,
-                thumbnailUrl: data.thumbnail,
-                duration: data.duration,
-                resolution: data.resolution,
-                title: data.title || latest.title,
-                progress: 12,
-                currentStage: "extracting-audio",
-                status: "analyzing",
-              });
-            } catch (err) {
-              console.error("API de descarga no disponible:", err);
-              updateProject(latest.id, {
-                status: "error",
-                errorMessage:
-                  "No se pudo descargar el vídeo. Para vídeos que no son de YouTube, ejecuta la app en local.",
-                currentStage: null,
-              });
-            }
-          })();
-        }
-        return;
-      }
-
-      // Si estamos descargando, mantener el progreso
-      if (
-        latest.progress < 12 &&
-        downloadTriggeredRef.current &&
-        latest.sourceType === "url" &&
-        !latest.sourceFile
-      ) {
-        return;
-      }
-
-      // ===== Etapa de transcripción real (25% - 45%) =====
-      // Cuando llegamos al 25% (etapa "transcribing"), disparamos la
-      // transcripción real con Whisper y esperamos a que termine.
-      if (
-        latest.progress >= 25 &&
-        latest.progress < 45 &&
-        !transcribeTriggeredRef.current &&
-        latest.sourceFile
-      ) {
-        transcribeTriggeredRef.current = true;
-        updateProject(latest.id, {
-          currentStage: "transcribing",
-          status: "analyzing",
-        });
-
-        (async () => {
-          try {
-            const res = await fetch(
-              `/api/projects/${latest.id}/transcribe`,
-              { method: "POST" }
-            );
-            const data = await res.json();
-            if (!res.ok) throw new Error(data.error || "Error");
-            setTranscriptSegments(data.segments ?? []);
-            // Avanzar al 45% (transcripción completada)
-            updateProject(latest.id, {
-              progress: 45,
-              currentStage: "detecting-scenes",
-              status: "analyzing",
-              language: data.language ?? latest.language,
-            });
-          } catch (err) {
-            console.error("Error en transcripción:", err);
-            // Si falla la transcripción, continuar sin ella
-            updateProject(latest.id, { progress: 45 });
-          }
-        })();
-        // No avanzar el progreso mientras transcribe
-        return;
-      }
-
-      // Si estamos en medio de la transcripción, mantener el progreso
-      if (
-        latest.progress >= 25 &&
-        latest.progress < 45 &&
-        transcribeTriggeredRef.current
-      ) {
-        return;
-      }
-
-      // ===== Etapa de análisis con IA (60% - 80%) =====
-      // FASE 3: cuando llegamos al 60% (etapa "analyzing"), disparamos
-      // el análisis con LLM sobre la transcripción y esperamos a que termine.
-      if (
-        latest.progress >= 60 &&
-        latest.progress < 80 &&
-        !aiAnalyzeTriggeredRef.current &&
-        transcriptSegments.length > 0
-      ) {
-        aiAnalyzeTriggeredRef.current = true;
-        updateProject(latest.id, {
-          currentStage: "analyzing",
-          status: "analyzing",
-        });
-
-        (async () => {
-          try {
-            const res = await fetch(
-              `/api/projects/${latest.id}/analyze`,
-              { method: "POST" }
-            );
-            const data = await res.json();
-            if (!res.ok) throw new Error(data.error || "Error");
-            if (data.moments && data.moments.length > 0) {
-              setAiMoments(data.moments);
-              setAiSummary(data.summary ?? null);
-            }
-            // Avanzar al 80% (análisis IA completado)
-            updateProject(latest.id, {
-              progress: 80,
-              currentStage: "scoring",
-              status: "analyzing",
-            });
-          } catch (err) {
-            console.error("Error en análisis IA:", err);
-            // Si falla el análisis IA, continuar con heurística
-            updateProject(latest.id, { progress: 80 });
-          }
-        })();
-        return;
-      }
-
-      // Si estamos en medio del análisis IA, mantener el progreso
-      if (
-        latest.progress >= 60 &&
-        latest.progress < 80 &&
-        aiAnalyzeTriggeredRef.current
-      ) {
-        return;
-      }
-
-      const nextProgress = Math.min(latest.progress + 2, 100);
-      const nextStage = stageForProgress(nextProgress);
-
-      if (nextProgress >= 100) {
-        // Marcamos como "rendering" mientras se generan los clips.
-        updateProject(latest.id, {
-          progress: 100,
-          currentStage: "rendering",
-          status: "rendering",
-        });
-
-        // Generar clips directamente en localStorage (funciona en Vercel)
-        (async () => {
-          try {
-            const { generateYouTubeClips } = await import("@/lib/local-db");
-            const localClips = generateYouTubeClips(latest);
-            setClips(localClips);
-            updateLocalProject(latest.id, {
-              status: "done",
-              progress: 100,
-              currentStage: null,
-              momentsCount: localClips.length,
-              clipsCount: localClips.length,
-            });
-            updateProject(latest.id, {
-              status: "analyzed",
-              momentsCount: localClips.length,
-              clipsCount: localClips.length,
-              currentStage: null,
-            });
-          } catch (err) {
-            console.error("Error generando clips:", err);
-            updateProject(latest.id, {
-              status: "error",
-              errorMessage: "No se pudieron generar los clips.",
-              currentStage: null,
-            });
-          }
-        })();
-
-        clearInterval(interval);
-        simulationStartedRef.current = null;
-      } else {
-        updateProject(latest.id, {
-          progress: nextProgress,
-          currentStage: nextStage,
-          status: "analyzing",
-        });
-      }
-    }, 400);
-
-    return () => {
-      clearInterval(interval);
-      simulationStartedRef.current = null;
-    };
-  }, [activeProjectId, projectStatus, updateProject, setClips, transcriptSegments.length]);
-
-  // Detectar si el proyecto es de YouTube (modo embed) — hooks antes de guards
-  const youtubeId = useMemo(() => {
-    if (!project?.analysisConfig) return null;
-    try {
-      const cfg = JSON.parse(project.analysisConfig);
-      return cfg.youtubeId ?? null;
-    } catch {
-      return null;
+    if (!activeProjectId) {
+      navigate("dashboard");
+      return;
     }
-  }, [project?.analysisConfig]);
-  const isYouTube = Boolean(youtubeId);
-  const [ytDuration, setYtDuration] = useState<number>(0);
+    const proj = getLocalProject(activeProjectId);
+    if (!proj) {
+      navigate("dashboard");
+      return;
+    }
+    setProject(proj);
+    // Crear objectURL si hay blob
+    if (proj.videoBlobId) {
+      getVideoBlob(proj.videoBlobId).then((blob) => {
+        if (blob) setVideoURL(URL.createObjectURL(blob));
+      });
+    }
+  }, [activeProjectId, navigate]);
 
-  /* ---------------------------------------------------------- */
-  /* Guards de vacío / no encontrado                            */
-  /* ---------------------------------------------------------- */
+  // ============ Pipeline principal ============
+  const runPipeline = useCallback(async () => {
+    if (!project || !project.videoBlobId || startedRef.current) return;
+    startedRef.current = true;
+    setProcessing(true);
+    setError(null);
 
-  if (!activeProjectId) {
-    return (
-      <EmptyState
-        icon={AlertCircle}
-        title="No hay proyecto en procesamiento"
-        description="Crea o selecciona un proyecto para seguir su procesamiento en tiempo real."
-        action={
-          <Button
-            onClick={() => navigate("new-project")}
-            className="gap-2 bg-gradient-to-r from-violet-600 to-violet-500 text-white hover:from-violet-500 hover:to-violet-400"
-          >
-            <Sparkles className="h-4 w-4" />
-            Ir a nuevo proyecto
-          </Button>
+    const config: AnalysisConfig = project.analysisConfig
+      ? JSON.parse(project.analysisConfig)
+      : {
+          contentType: "general",
+          numClips: 5,
+          minDuration: 15,
+          maxDuration: 45,
+          outputFormat: "9:16",
+          prioritize: [],
+          autoSubtitles: true,
+          subtitleStyle: "tiktok",
+          language: "es",
+          quality: "1080p",
+        };
+
+    const initialStages: StageState[] = PROCESSING_STAGES.map((s) => ({
+      id: s.id,
+      label: s.label,
+      status: "pending",
+      progress: 0,
+    }));
+    setStages(initialStages);
+
+    const updateStage = (id: string, patch: Partial<StageState>) => {
+      setStages((prev) =>
+        prev.map((s) => (s.id === id ? { ...s, ...patch } : s))
+      );
+    };
+
+    const updateProjectState = (patch: Partial<Project>) => {
+      setProject((prev) => (prev ? { ...prev, ...patch } : prev));
+      if (project) {
+        const updated = { ...project, ...patch, updatedAt: new Date().toISOString() };
+        updateLocalProject(project.id, patch);
+        upsertProject(updated);
+      }
+    };
+
+    try {
+      // ===== Etapa 1: Cargar ffmpeg.wasm =====
+      setFfmpegLoadingMsg("Cargando motor de vídeo (ffmpeg.wasm)…");
+      setFFmpegLoading(true);
+      await loadFFmpeg();
+      setFFmpegReady(true);
+      setFFmpegLoading(false);
+      setFfmpegLoadingMsg(null);
+      updateStage("importing", { status: "done", progress: 100 });
+
+      // ===== Etapa 2: Extraer audio + segmentar =====
+      updateStage("extracting-audio", { status: "active" });
+      updateProjectState({ status: "analyzing", currentStage: "extracting-audio", progress: 5 });
+
+      const videoBlob = await getVideoBlob(project.videoBlobId);
+      if (!videoBlob) {
+        throw new Error("No se encontró el vídeo en el almacenamiento del navegador.");
+      }
+
+      // Leer metadatos si no los tenemos
+      if (!project.duration) {
+        try {
+          const meta = await getVideoMetadata(videoBlob);
+          if (meta && meta.duration > 0) {
+            updateProjectState({
+              duration: meta.duration,
+              width: meta.width,
+              height: meta.height,
+              resolution: `${meta.width}x${meta.height}`,
+            });
+          }
+        } catch {
+          // no fatal
         }
-      />
-    );
-  }
+      }
 
+      updateStage("extracting-audio", { status: "done", progress: 100 });
+
+      // ===== Etapa 3-4: Transcribir con IA =====
+      updateStage("transcribing", { status: "active" });
+      updateProjectState({ currentStage: "transcribing", progress: 15 });
+
+      const transcribeProgressHandler = (p: TranscribeProgress) => {
+        const ratio = p.total > 0 ? p.current / p.total : 0;
+        if (p.stage === "extracting") {
+          updateStage("extracting-audio", { status: "active", progress: ratio * 100, detail: p.message });
+        } else if (p.stage === "transcribing") {
+          updateStage("transcribing", { status: "active", progress: ratio * 100, detail: p.message });
+        } else if (p.stage === "done") {
+          updateStage("transcribing", { status: "done", progress: 100, detail: "Transcripción completada" });
+        }
+        // Actualizar progreso global
+        setOverallProgress(15 + ratio * 30);
+      };
+
+      const transcript = await transcribeVideo(videoBlob, {
+        language: config.language,
+        segmentSeconds: 60,
+        onProgress: transcribeProgressHandler,
+      });
+
+      if (!transcript || transcript.segments.length === 0) {
+        throw new Error("La transcripción no produjo resultados. Verifica que el vídeo tenga audio inteligible.");
+      }
+
+      // Guardar transcript en el proyecto
+      updateProjectState({
+        transcript: JSON.stringify(transcript),
+        currentStage: "analyzing",
+      });
+      setTranscriptPreview(transcript.segments.slice(0, 5).map((s) => s.text).join(" "));
+
+      // ===== Etapa 5: Analizar con IA (LLM) =====
+      updateStage("analyzing", { status: "active" });
+      updateStage("scoring", { status: "active" });
+      updateProjectState({ progress: 50 });
+
+      let analysis;
+      try {
+        analysis = await analyzeMoments(transcript.segments, {
+          numClips: config.numClips,
+          minDuration: config.minDuration,
+          maxDuration: config.maxDuration,
+          contentType: config.contentType,
+          language: config.language,
+          videoDuration: project.duration,
+        });
+      } catch (err) {
+        console.warn("Análisis IA falló, usando heurística:", err);
+        toast.warning("Análisis IA no disponible", {
+          description: "Usando detección heurística como respaldo.",
+        });
+      }
+
+      let finalMoments: AIMoment[];
+      if (analysis && analysis.moments.length > 0) {
+        finalMoments = analysis.moments;
+      } else {
+        finalMoments = generateHeuristicMoments(transcript.segments, {
+          numClips: config.numClips,
+          minDuration: config.minDuration,
+          maxDuration: config.maxDuration,
+          videoDuration: project.duration,
+        });
+      }
+
+      setMoments(finalMoments);
+      updateStage("analyzing", { status: "done", progress: 100 });
+      updateStage("scoring", { status: "done", progress: 100 });
+      updateStage("selecting", { status: "done", progress: 100, detail: `${finalMoments.length} momentos seleccionados` });
+
+      // ===== Etapa 6: Renderizar clips verticales =====
+      updateStage("rendering", { status: "active" });
+      updateProjectState({ status: "rendering", currentStage: "rendering", progress: 60 });
+
+      // Limpiar clips previos del proyecto
+      deleteLocalClipsByProject(project.id);
+
+      const subtitleStyle = SUBTITLE_STYLES.find((s) => s.id === config.subtitleStyle) ?? SUBTITLE_STYLES[0];
+      const generatedClips: Clip[] = [];
+      const targetHeight = config.quality === "720p" ? 1280 : 1920;
+      const targetWidth = config.quality === "720p" ? 720 : 1080;
+
+      for (let i = 0; i < finalMoments.length; i++) {
+        const m = finalMoments[i];
+        updateStage("rendering", {
+          progress: (i / finalMoments.length) * 100,
+          detail: `Renderizando clip ${i + 1} de ${finalMoments.length}…`,
+        });
+        setOverallProgress(60 + (i / finalMoments.length) * 38);
+
+        try {
+          // Generar subtítulos del clip (cues relativos al clip)
+          let srtContent: string | null = null;
+          let cues: SubtitleCue[] = [];
+          if (config.autoSubtitles) {
+            cues = segmentsToCues(
+              transcript.segments,
+              m.start,
+              m.end,
+              42,
+              3.5
+            );
+            if (cues.length > 0) {
+              srtContent = cuesToASS(cues, subtitleStyle);
+            }
+          }
+
+          // Renderizar el clip (recorte + 9:16 + subtítulos)
+          const { renderFullClip } = await import("@/lib/ffmpeg-wasm");
+          const result = await renderFullClip(videoBlob, {
+            start: m.start,
+            end: m.end,
+            srtContent,
+            subtitleStyle: {
+              fontSize: subtitleStyle.fontSize,
+              primaryColor: subtitleStyle.primaryColor,
+              outlineColor: subtitleStyle.outlineColor,
+              backColor: subtitleStyle.backColor,
+              fontName: subtitleStyle.fontName,
+              bold: subtitleStyle.bold,
+              marginV: subtitleStyle.marginV,
+              alignment: subtitleStyle.alignment,
+            },
+            cropMode: "blur",
+            onProgress: (stage, ratio) => {
+              const sub = (i + ratio) / finalMoments.length;
+              updateStage("rendering", {
+                progress: sub * 100,
+                detail: `Clip ${i + 1}: ${stage}…`,
+              });
+            },
+          });
+
+          if (!result || !result.clipBlob) {
+            console.warn(`No se pudo renderizar el clip ${i + 1}`);
+            continue;
+          }
+
+          // Guardar el clip en IndexedDB
+          const clipBlobId = `clip_${project.id}_${i}_${Date.now()}`;
+          await saveClipBlob(clipBlobId, result.clipBlob);
+
+          // Crear miniatura como data URL si existe
+          let thumbUrl: string | null = null;
+          if (result.thumbnailBlob) {
+            thumbUrl = await blobToDataURL(result.thumbnailBlob);
+          }
+
+          // Crear el clip en localStorage
+          const clip: Clip = {
+            id: clipBlobId,
+            projectId: project.id,
+            startTime: m.start,
+            endTime: m.end,
+            duration: m.end - m.start,
+            viralScore: m.viralScore,
+            description: m.description,
+            category: m.category,
+            emotion: m.emotion,
+            reason: m.reason,
+            transcript: m.text,
+            subtitles: cues.length > 0 ? JSON.stringify(cues) : null,
+            clipBlobId,
+            thumbnailUrl: thumbUrl,
+            aspectRatio: "9:16",
+            resolution: `${targetWidth}x${targetHeight}`,
+            status: "ready",
+            editConfig: null,
+            selected: false,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          };
+          saveLocalClip(clip);
+          generatedClips.push(clip);
+        } catch (err) {
+          console.error(`Error renderizando clip ${i + 1}:`, err);
+          // continuar con el siguiente
+        }
+      }
+
+      setClips(generatedClips);
+      upsertClips(generatedClips);
+      updateStage("rendering", { status: "done", progress: 100, detail: `${generatedClips.length} clips generados` });
+
+      // ===== Finalizar =====
+      updateProjectState({
+        status: "done",
+        progress: 100,
+        currentStage: null,
+        momentsCount: finalMoments.length,
+        clipsCount: generatedClips.length,
+      });
+      setOverallProgress(100);
+      setProcessing(false);
+
+      toast.success("Proceso completado", {
+        description: `${generatedClips.length} clips verticales generados.`,
+      });
+    } catch (err) {
+      console.error("Pipeline error:", err);
+      const msg = err instanceof Error ? err.message : "Error desconocido";
+      setError(msg);
+      updateProjectState({
+        status: "error",
+        errorMessage: msg,
+      });
+      setProcessing(false);
+      toast.error("Error en el procesamiento", { description: msg });
+    }
+  }, [project, upsertProject, upsertClips, setFFmpegLoading, setFFmpegReady]);
+
+  // ============ Auto-iniciar pipeline cuando hay proyecto con vídeo ============
+  useEffect(() => {
+    if (project && project.videoBlobId && !processing && !error && project.status === "queued") {
+      void runPipeline();
+    }
+  }, [project, processing, error, runPipeline]);
+
+  // ============ Reintentar ============
+  const handleRetry = () => {
+    startedRef.current = false;
+    setError(null);
+    setStages([]);
+    setMoments([]);
+    setClips([]);
+    setOverallProgress(0);
+    if (project) {
+      updateLocalProject(project.id, { status: "queued", errorMessage: null, progress: 0 });
+      setProject({ ...project, status: "queued", errorMessage: null, progress: 0 });
+    }
+  };
+
+  // ============ Render ============
   if (!project) {
     return (
-      <EmptyState
-        icon={AlertCircle}
-        title="Proyecto no encontrado"
-        description="El proyecto solicitado no existe o fue eliminado. Vuelve al inicio para continuar."
-        action={
-          <Button
-            variant="outline"
-            onClick={() => navigate("dashboard")}
-            className="gap-2"
-          >
-            <ArrowLeft className="h-4 w-4" />
-            Volver al inicio
-          </Button>
-        }
-      />
+      <div className="flex items-center justify-center py-20">
+        <Loader2 className="h-8 w-8 animate-spin text-violet-400" />
+      </div>
     );
   }
 
-  /* ---------------------------------------------------------- */
-  /* Flags de estado                                            */
-  /* ---------------------------------------------------------- */
-
-  const isCompleted = project.status === "analyzed" || project.status === "done";
-  const isError = project.status === "error";
-  const showWaveform =
-    project.status === "analyzing" || project.status === "rendering";
-  const projectClipsCount = clips.filter(
-    (c) => c.projectId === project.id
-  ).length;
-
-  const effectiveDuration = isYouTube && ytDuration > 0 ? ytDuration : project.duration;
-  const PlatformIcon = PLATFORM_ICON[project.platform] ?? LinkIcon;
-  const currentStageIndex = PROCESSING_STAGES.findIndex(
-    (s) => s.id === project.currentStage
-  );
-
-  /* ---------------------------------------------------------- */
-  /* Render                                                     */
-  /* ---------------------------------------------------------- */
+  const isDraftUrl = project.status === "draft" && !project.videoBlobId;
 
   return (
     <div className="space-y-6">
-      {/* ===== Cabecera del proyecto ===== */}
-      <Card className="py-0">
-        <CardContent className="p-4 sm:p-6">
-          <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-            <div className="min-w-0 space-y-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <Badge
-                  variant="outline"
-                  className={cn(
-                    "gap-1.5",
-                    PLATFORM_BADGE_COLOR[project.platform]
-                  )}
-                >
-                  <PlatformIcon className="h-3 w-3" />
-                  {PLATFORM_LABEL[project.platform]}
-                </Badge>
-                <Badge
-                  variant="outline"
-                  className="gap-1.5 border-border bg-muted/40 text-muted-foreground"
-                >
-                  {SOURCE_TYPE_LABEL[project.sourceType] ?? project.sourceType}
-                </Badge>
-                <Badge
-                  variant="outline"
-                  className={cn(
-                    "gap-1.5",
-                    getProjectStatusColor(project.status)
-                  )}
-                >
-                  {getProjectStatusLabel(project.status)}
-                </Badge>
-              </div>
-              <h1 className="truncate text-xl font-bold tracking-tight text-foreground sm:text-2xl">
-                {project.title}
-              </h1>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => navigate("dashboard")}
-                className="h-8 w-fit gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
-              >
-                <ArrowLeft className="h-3.5 w-3.5" />
-                Volver
-              </Button>
-            </div>
-
-            <div className="flex shrink-0 gap-4 sm:flex-col sm:gap-2 sm:text-right">
-              <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                <Clock className="h-3.5 w-3.5 shrink-0" />
-                <span>Duración original</span>
-                <span className="font-medium text-foreground">
+      {/* Header con volver */}
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={() => navigate("dashboard")}
+            aria-label="Volver"
+          >
+            <ArrowLeft className="h-5 w-5" />
+          </Button>
+          <div className="min-w-0">
+            <h2 className="truncate text-lg font-bold text-foreground">
+              {project.title}
+            </h2>
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              <Badge variant="outline" className={cn("gap-1", getProjectStatusColor(project.status))}>
+                {getProjectStatusLabel(project.status)}
+              </Badge>
+              {project.duration > 0 && (
+                <span className="flex items-center gap-1">
+                  <Clock className="h-3 w-3" />
                   {formatDuration(project.duration)}
                 </span>
-              </div>
-              <div className="flex items-center gap-1.5 text-xs text-muted-foreground sm:justify-end">
-                <Calendar className="h-3.5 w-3.5 shrink-0" />
-                <span>Creado</span>
-                <span className="font-medium text-foreground">
-                  {formatRelativeDate(project.createdAt)}
-                </span>
-              </div>
+              )}
+              {project.resolution && <span>· {project.resolution}</span>}
             </div>
           </div>
-        </CardContent>
-      </Card>
+        </div>
+        {error && (
+          <Button onClick={handleRetry} variant="outline" size="sm">
+            <RotateCcw className="mr-1.5 h-4 w-4" />
+            Reintentar
+          </Button>
+        )}
+        {project.status === "done" && clips.length > 0 && (
+          <Button
+            onClick={() => navigate("clips", { projectId: project.id })}
+            className="bg-gradient-to-r from-violet-600 to-blue-600 text-white"
+          >
+            Ver clips
+            <Sparkles className="ml-1.5 h-4 w-4" />
+          </Button>
+        )}
+      </div>
 
-      {/* ===== Estado de error ===== */}
-      {isError && (
-        <Card className="border-red-500/30 bg-red-500/5 py-0">
-          <CardContent className="p-4 sm:p-6">
-            <div className="flex flex-col items-center gap-4 text-center sm:flex-row sm:text-left">
-              <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-red-500/15 text-red-400">
-                <AlertTriangle className="h-7 w-7" />
-              </div>
-              <div className="min-w-0 flex-1 space-y-1">
-                <h2 className="text-base font-semibold text-foreground">
-                  Error durante el procesamiento
-                </h2>
-                <p className="text-sm text-muted-foreground">
-                  {project.errorMessage ||
-                    "Se produjo un error inesperado durante el análisis."}
-                </p>
-              </div>
-              <div className="flex shrink-0 gap-2">
-                <Button
-                  variant="outline"
-                  onClick={() => {
-                    // Reintentar: resetear el proyecto a queued
-                    simulationStartedRef.current = null;
-                    downloadTriggeredRef.current = false;
-                    transcribeTriggeredRef.current = false;
-                    aiAnalyzeTriggeredRef.current = false;
-                    updateProject(project.id, {
-                      status: "queued",
-                      progress: 0,
-                      currentStage: "downloading",
-                      errorMessage: null,
-                    });
-                  }}
-                  className="gap-2 border-red-500/30 bg-red-500/10 text-red-400 hover:bg-red-500/20 hover:text-red-300"
-                >
-                  <RotateCcw className="h-4 w-4" />
-                  Reintentar
-                </Button>
-                <Button
-                  onClick={() => navigate("new-project")}
-                  className="gap-2 bg-gradient-to-r from-violet-600 to-violet-500 text-white hover:from-violet-500 hover:to-violet-400"
-                >
-                  <Upload className="h-4 w-4" />
-                  Subir manualmente
-                </Button>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-      )}
-
-      {/* ===== Estado completado ===== */}
-      {isCompleted && (
-        <Card className="border-emerald-500/30 bg-emerald-500/5 py-0">
-          <CardContent className="p-4 sm:p-8">
-            <div className="flex flex-col items-center gap-6 text-center">
-              <div className="flex h-20 w-20 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-400">
-                <CheckCircle2 className="h-12 w-12" />
-              </div>
-              <div className="space-y-2">
-                <h2 className="text-2xl font-bold tracking-tight text-foreground">
-                  ¡Análisis completado!
-                </h2>
-                <p className="text-sm text-muted-foreground">
-                  Hemos analizado tu vídeo y generado los mejores momentos.
-                </p>
-              </div>
-              <div className="grid w-full max-w-md grid-cols-2 gap-3">
-                <div className="rounded-xl border border-border bg-card p-4">
-                  <p className="text-2xl font-bold text-foreground">
-                    {project.momentsCount}
-                  </p>
-                  <p className="text-xs text-muted-foreground">
-                    momentos detectados
-                  </p>
-                </div>
-                <div className="rounded-xl border border-border bg-card p-4">
-                  <p className="text-2xl font-bold text-foreground">
-                    {projectClipsCount}
-                  </p>
-                  <p className="text-xs text-muted-foreground">
-                    clips generados
-                  </p>
-                </div>
-              </div>
-              <div className="flex flex-col gap-2 sm:flex-row">
-                <Button
-                  onClick={() => navigate("clips")}
-                  className="gap-2 bg-gradient-to-r from-violet-600 to-violet-500 text-white hover:from-violet-500 hover:to-violet-400"
-                >
-                  <Scissors className="h-4 w-4" />
-                  Ver mis clips
-                </Button>
-                <Button
-                  variant="outline"
-                  onClick={() => navigate("dashboard")}
-                  className="gap-2"
-                >
-                  <ArrowLeft className="h-4 w-4" />
-                  Volver al inicio
-                </Button>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-      )}
-
-      {/* ===== Panel de procesamiento (en curso) ===== */}
-      {!isCompleted && !isError && (
-        <Card className="py-0">
-          <CardContent className="space-y-6 p-4 sm:p-6">
-            {/* Banner FASE 1 */}
-            <div
-              role="status"
-              className="flex items-start gap-3 rounded-lg border border-violet-500/30 bg-violet-500/10 p-3 text-violet-300"
-            >
-              <Sparkles className="mt-0.5 h-4 w-4 shrink-0" />
-              <p className="text-xs leading-relaxed">
-                <span className="font-semibold">
-                  FASE 3 — Inteligencia artificial:
-                </span>{" "}
-                extracción de audio con FFmpeg, transcripción con Vosk y
-                <strong> análisis inteligente con IA</strong> para detectar los
-                momentos con mayor potencial viral. Recorte real de clips en 9:16.
+      {/* Estado: draft URL sin vídeo */}
+      {isDraftUrl && (
+        <Card className="border-amber-500/30 bg-amber-500/5">
+          <CardContent className="flex flex-col items-center gap-4 p-8 text-center">
+            <AlertCircle className="h-10 w-10 text-amber-400" />
+            <div className="space-y-1">
+              <h3 className="text-base font-semibold">Este proyecto necesita un archivo de vídeo</h3>
+              <p className="text-sm text-muted-foreground">
+                Importaste una URL pero no se puede descargar en el navegador. Sube el archivo
+                para procesarlo.
               </p>
             </div>
+            <Button
+              onClick={() => navigate("new-project")}
+              className="bg-gradient-to-r from-violet-600 to-blue-600 text-white"
+            >
+              <Upload className="mr-1.5 h-4 w-4" />
+              Subir vídeo
+            </Button>
+          </CardContent>
+        </Card>
+      )}
 
-            {/* Grid: vídeo original + progreso */}
-            <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-              {/* Vídeo original */}
-              {isYouTube && youtubeId ? (
-                <div className="space-y-2">
-                  <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                    Vídeo original · YouTube
-                  </p>
-                  <div className="overflow-hidden rounded-lg border border-border bg-black">
-                    <YouTubePlayer
-                      videoId={youtubeId}
-                      className="aspect-video w-full"
-                      onDuration={(d) => {
-                        setYtDuration(d);
-                        updateProject(project.id, { duration: d });
-                      }}
-                    />
-                  </div>
-                  <p className="text-[11px] text-muted-foreground">
-                    {project.title} · {formatDuration(effectiveDuration)}
-                  </p>
-                </div>
-              ) : project.sourceFile ? (
-                <div className="space-y-2">
-                  <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                    Vídeo original
-                  </p>
-                  <div className="overflow-hidden rounded-lg border border-border bg-black">
-                    <video
-                      src={`/api/files/${encodeURIComponent(project.sourceFile)}?type=video`}
-                      controls
-                      muted
-                      playsInline
-                      className="aspect-video w-full bg-black"
-                      poster={
-                        project.thumbnailUrl
-                          ? `/api/files/${encodeURIComponent(project.thumbnailUrl)}?type=thumb`
-                          : undefined
-                      }
-                    />
-                  </div>
-                  <p className="text-[11px] text-muted-foreground">
-                    {project.resolution ?? "Resolución no detectada"} ·{" "}
-                    {formatDuration(project.duration)}
-                  </p>
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                    Vídeo original
-                  </p>
-                  <div className="flex aspect-video w-full items-center justify-center rounded-lg border border-dashed border-border bg-muted/20 text-center">
-                    <div className="space-y-1 px-4">
-                      <LinkIcon className="mx-auto h-8 w-8 text-muted-foreground/50" />
-                      <p className="text-xs text-muted-foreground">
-                        Importado desde URL
-                      </p>
-                      <p className="text-[11px] text-muted-foreground/70">
-                        Obteniendo metadatos del vídeo...
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* Progreso circular */}
-              <div className="flex flex-col items-center justify-center gap-4 text-center">
-                <div className="relative flex h-32 w-32 items-center justify-center">
-                  <svg
-                    className="h-full w-full -rotate-90"
-                    viewBox="0 0 120 120"
-                    aria-hidden="true"
-                  >
-                    <defs>
-                      <linearGradient
-                        id="processing-progress-gradient"
-                        x1="0%"
-                        y1="0%"
-                        x2="100%"
-                        y2="100%"
-                      >
-                        <stop
-                          offset="0%"
-                          stopColor="oklch(0.62 0.26 295)"
-                        />
-                        <stop
-                          offset="100%"
-                          stopColor="oklch(0.65 0.2 250)"
-                        />
-                      </linearGradient>
-                    </defs>
-                    <circle
-                      cx="60"
-                      cy="60"
-                      r="52"
-                      fill="none"
-                      strokeWidth="10"
-                      className="text-muted/30"
-                      stroke="currentColor"
-                    />
-                    <circle
-                      cx="60"
-                      cy="60"
-                      r="52"
-                      fill="none"
-                      strokeWidth="10"
-                      strokeLinecap="round"
-                      stroke="url(#processing-progress-gradient)"
-                      strokeDasharray={2 * Math.PI * 52}
-                      strokeDashoffset={
-                        2 * Math.PI * 52 * (1 - project.progress / 100)
-                      }
-                      className="transition-all duration-300"
-                    />
-                  </svg>
-                  <div className="absolute inset-0 flex flex-col items-center justify-center">
-                    <span className="text-3xl font-bold tabular-nums text-foreground">
-                      {Math.round(project.progress)}
-                    </span>
-                    <span className="text-xs text-muted-foreground">%</span>
-                  </div>
-                </div>
-                <div className="space-y-1" aria-live="polite">
-                  <p className="text-sm font-medium text-foreground">
-                    {stageLabel(project.currentStage)}
-                  </p>
-                  <p className="text-xs text-muted-foreground">
-                    Procesando tu vídeo, esto puede tardar unos minutos.
-                  </p>
-                </div>
+      {/* Progreso global */}
+      {!isDraftUrl && (
+        <Card className="border-border bg-card/50">
+          <CardContent className="space-y-4 p-5">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                {ffmpegLoadingMsg ? (
+                  <Loader2 className="h-4 w-4 animate-spin text-violet-400" />
+                ) : processing ? (
+                  <Loader2 className="h-4 w-4 animate-spin text-violet-400" />
+                ) : error ? (
+                  <AlertCircle className="h-4 w-4 text-red-400" />
+                ) : project.status === "done" ? (
+                  <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                ) : (
+                  <Circle className="h-4 w-4 text-muted-foreground" />
+                )}
+                <span className="text-sm font-medium">
+                  {ffmpegLoadingMsg ??
+                    (processing
+                      ? "Procesando…"
+                      : error
+                        ? "Error"
+                        : project.status === "done"
+                          ? "Completado"
+                          : "En espera")}
+                </span>
               </div>
+              <span className="text-sm font-mono text-muted-foreground">
+                {Math.round(overallProgress)}%
+              </span>
             </div>
+            <Progress value={overallProgress} className="h-2" />
 
-            {/* Onda de audio animada */}
-            {showWaveform && (
-              <div
-                className="flex items-end justify-center gap-1.5"
-                aria-hidden="true"
-              >
-                {AUDIO_BAR_DELAYS.map((delay, i) => (
-                  <span
-                    key={i}
-                    className="audio-bar h-8 w-1.5 rounded-full bg-violet-500"
-                    style={{ animationDelay: `${delay}ms` }}
-                  />
-                ))}
-              </div>
-            )}
-
-            <Separator />
-
-            {/* Timeline de etapas */}
-            <div className="space-y-1" role="list">
-              {PROCESSING_STAGES.map((stage, idx) => {
-                const isStageDone = idx < currentStageIndex;
-                const isStageCurrent = idx === currentStageIndex;
-                const isStageFuture = idx > currentStageIndex;
-                const StageIcon = STAGE_ICONS[stage.icon] ?? Circle;
-
+            {/* Etapas */}
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+              {stages.map((stage) => {
+                const Icon = STAGE_ICONS[stage.id] ?? Circle;
                 return (
                   <div
                     key={stage.id}
-                    role="listitem"
                     className={cn(
-                      "flex items-center gap-3 rounded-lg px-3 py-2.5 transition-colors",
-                      isStageCurrent &&
-                        "animate-pulse-glow bg-violet-500/10",
-                      !isStageCurrent && "hover:bg-muted/30"
+                      "rounded-lg border p-3 transition-colors",
+                      stage.status === "done"
+                        ? "border-emerald-500/30 bg-emerald-500/5"
+                        : stage.status === "active"
+                          ? "border-violet-500/40 bg-violet-500/10"
+                          : stage.status === "error"
+                            ? "border-red-500/30 bg-red-500/5"
+                            : "border-border bg-card/40 opacity-60"
                     )}
                   >
-                    <div
-                      className={cn(
-                        "flex h-9 w-9 shrink-0 items-center justify-center rounded-lg",
-                        isStageDone && "bg-emerald-500/15 text-emerald-400",
-                        isStageCurrent && "bg-violet-500/15 text-violet-400",
-                        isStageFuture &&
-                          "bg-muted/40 text-muted-foreground/40"
+                    <div className="flex items-center gap-2">
+                      {stage.status === "done" ? (
+                        <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+                      ) : stage.status === "active" ? (
+                        <Loader2 className="h-4 w-4 shrink-0 animate-spin text-violet-400" />
+                      ) : stage.status === "error" ? (
+                        <AlertCircle className="h-4 w-4 shrink-0 text-red-400" />
+                      ) : (
+                        <Icon className="h-4 w-4 shrink-0 text-muted-foreground" />
                       )}
-                    >
-                      <StageIcon className="h-[18px] w-[18px]" />
+                      <span className="text-xs font-medium">{stage.label}</span>
                     </div>
-                    <div className="min-w-0 flex-1">
-                      <p
-                        className={cn(
-                          "text-sm font-medium",
-                          isStageDone && "text-foreground",
-                          isStageCurrent && "text-foreground",
-                          isStageFuture && "text-muted-foreground/60"
-                        )}
-                      >
-                        {stage.label}
-                      </p>
-                    </div>
-                    <div className="shrink-0">
-                      {isStageDone && (
-                        <CheckCircle2 className="h-5 w-5 text-emerald-400" />
-                      )}
-                      {isStageCurrent && (
-                        <Loader2 className="h-5 w-5 animate-spin text-violet-400" />
-                      )}
-                      {isStageFuture && (
-                        <Circle className="h-5 w-5 text-muted-foreground/40" />
-                      )}
-                    </div>
+                    {stage.detail && (
+                      <p className="mt-1 text-[10px] text-muted-foreground">{stage.detail}</p>
+                    )}
+                    {stage.status === "active" && stage.progress > 0 && (
+                      <Progress value={stage.progress} className="mt-2 h-1" />
+                    )}
                   </div>
                 );
               })}
             </div>
+          </CardContent>
+        </Card>
+      )}
 
-            {/* Panel de transcripción real */}
-            {transcriptSegments.length > 0 && (
-              <div className="space-y-2">
-                <div className="flex items-center gap-2">
-                  <Mic className="h-4 w-4 text-violet-400" />
-                  <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                    Transcripción Vosk ({transcriptSegments.length} segmentos)
-                  </p>
+      <div className="grid gap-6 lg:grid-cols-[1fr_1fr]">
+        {/* Vídeo original */}
+        <div className="space-y-3">
+          <h3 className="text-sm font-semibold text-muted-foreground">Vídeo original</h3>
+          <Card className="overflow-hidden border-border bg-black">
+            <CardContent className="p-0">
+              {videoURL ? (
+                <video
+                  src={videoURL}
+                  controls
+                  className="aspect-video w-full"
+                  preload="metadata"
+                />
+              ) : project.sourceType === "url" && project.sourceUrl ? (
+                <YouTubePlayerFromUrl url={project.sourceUrl} />
+              ) : (
+                <div className="flex aspect-video items-center justify-center text-muted-foreground">
+                  <Film className="h-12 w-12" />
                 </div>
-                <div className="max-h-48 space-y-1 overflow-y-auto rounded-lg border border-border bg-muted/20 p-3">
-                  {transcriptSegments.slice(0, 20).map((seg, i) => (
-                    <div key={i} className="flex gap-2 text-xs">
-                      <span className="shrink-0 font-mono text-muted-foreground">
-                        {formatDuration(seg.start)}
-                      </span>
-                      <span className="text-foreground/90">{seg.text}</span>
-                    </div>
-                  ))}
-                  {transcriptSegments.length > 20 && (
-                    <p className="text-center text-[11px] text-muted-foreground">
-                      +{transcriptSegments.length - 20} segmentos más...
-                    </p>
-                  )}
-                </div>
+              )}
+            </CardContent>
+          </Card>
+          {transcriptPreview && (
+            <div className="rounded-lg border border-border bg-card/40 p-3">
+              <p className="mb-1 text-xs font-semibold text-muted-foreground">
+                Vista previa de la transcripción
+              </p>
+              <p className="text-xs text-foreground/80 line-clamp-3">{transcriptPreview}</p>
+            </div>
+          )}
+        </div>
+
+        {/* Momentos detectados */}
+        <div className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-semibold text-muted-foreground">
+              Momentos detectados ({moments.length})
+            </h3>
+            {clips.length > 0 && (
+              <Badge variant="secondary" className="gap-1">
+                <Video className="h-3 w-3" />
+                {clips.length} clips listos
+              </Badge>
+            )}
+          </div>
+          <div className="max-h-[500px] space-y-2 overflow-y-auto pr-1">
+            {moments.length === 0 && !processing && (
+              <div className="rounded-lg border border-dashed border-border bg-card/30 p-6 text-center text-xs text-muted-foreground">
+                Los momentos aparecerán aquí cuando la IA termine el análisis.
               </div>
             )}
-
-            {/* Panel de análisis con IA — momentos detectados */}
-            {aiMoments.length > 0 && (
-              <div className="space-y-3">
-                <div className="flex items-center gap-2">
-                  <Brain className="h-4 w-4 text-violet-400" />
-                  <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                    Análisis IA — {aiMoments.length} momentos detectados
-                  </p>
-                </div>
-                {aiSummary && (
-                  <div className="rounded-lg border border-violet-500/30 bg-violet-500/5 p-3">
-                    <p className="text-xs leading-relaxed text-violet-200">
-                      <span className="font-semibold">Resumen IA: </span>
-                      {aiSummary}
-                    </p>
-                  </div>
-                )}
-                <div className="space-y-2">
-                  {aiMoments.map((m, i) => (
+            {moments.map((m, i) => {
+              const clip = clips.find((c) => c.startTime === m.start && c.endTime === m.end);
+              return (
+                <Card
+                  key={i}
+                  className={cn(
+                    "border-border bg-card/50 transition-colors",
+                    clip && "border-emerald-500/30 bg-emerald-500/5"
+                  )}
+                >
+                  <CardContent className="flex items-start gap-3 p-3">
                     <div
-                      key={i}
-                      className="flex items-start gap-3 rounded-lg border border-border bg-card p-3"
+                      className={cn(
+                        "flex h-10 w-10 shrink-0 flex-col items-center justify-center rounded-full border-2 text-xs font-bold",
+                        m.viralScore >= 85
+                          ? "border-emerald-500/50 text-emerald-400"
+                          : m.viralScore >= 70
+                            ? "border-violet-500/50 text-violet-400"
+                            : m.viralScore >= 50
+                              ? "border-sky-500/50 text-sky-400"
+                              : "border-amber-500/50 text-amber-400"
+                      )}
                     >
-                      <div className="flex h-10 w-10 shrink-0 flex-col items-center justify-center rounded-full border-2 border-violet-500/50 bg-background">
-                        <span className="text-sm font-bold text-violet-400">
-                          {m.viralScore}
+                      {m.viralScore}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <Badge variant="outline" className="text-[10px]">
+                          {m.category}
+                        </Badge>
+                        <span className="text-[10px] text-muted-foreground">
+                          {formatDuration(m.start)} - {formatDuration(m.end)}
                         </span>
-                      </div>
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="rounded-full bg-violet-500/15 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wider text-violet-400">
-                            {m.category}
-                          </span>
-                          <span className="font-mono text-[10px] text-muted-foreground">
-                            {formatDuration(m.start)} - {formatDuration(m.end)}
-                          </span>
-                        </div>
-                        <p className="text-sm font-medium text-foreground">
-                          {m.description}
-                        </p>
-                        {m.reason && (
-                          <p className="text-[11px] leading-snug text-muted-foreground">
-                            {m.reason}
-                          </p>
+                        {clip && (
+                          <Badge variant="secondary" className="ml-auto text-[10px] text-emerald-400">
+                            <CheckCircle2 className="mr-1 h-2.5 w-2.5" /> Listo
+                          </Badge>
                         )}
                       </div>
+                      <p className="mt-1 text-xs font-medium text-foreground line-clamp-2">
+                        {m.description}
+                      </p>
+                      <p className="mt-0.5 text-[10px] text-muted-foreground line-clamp-2">
+                        {m.text}
+                      </p>
                     </div>
-                  ))}
-                </div>
-              </div>
-            )}
+                  </CardContent>
+                </Card>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {project.status === "done" && clips.length > 0 && (
+        <Card className="border-emerald-500/30 bg-emerald-500/5">
+          <CardContent className="flex flex-col items-center gap-3 p-6 text-center">
+            <CheckCircle2 className="h-10 w-10 text-emerald-400" />
+            <div className="space-y-1">
+              <h3 className="text-base font-semibold">Proceso completado</h3>
+              <p className="text-sm text-muted-foreground">
+                Se generaron {clips.length} clips verticales 9:16 con IA. Revísalos y exporta los que quieras.
+              </p>
+            </div>
+            <Button
+              onClick={() => navigate("clips", { projectId: project.id })}
+              className="bg-gradient-to-r from-violet-600 to-blue-600 text-white"
+            >
+              Ver mis clips
+              <Sparkles className="ml-1.5 h-4 w-4" />
+            </Button>
           </CardContent>
         </Card>
       )}
@@ -1143,4 +733,33 @@ export function ProcessingView() {
   );
 }
 
-export default ProcessingView;
+// ============ Helpers ============
+
+function blobToDataURL(blob: Blob): Promise<string> {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () => resolve("");
+    reader.readAsDataURL(blob);
+  });
+}
+
+function YouTubePlayerFromUrl({ url }: { url: string }) {
+  // Extraer YouTube ID
+  const match = url.match(
+    /(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/|youtube\.com\/shorts\/)([a-zA-Z0-9_-]{11})/
+  );
+  const videoId = match?.[1];
+  if (!videoId) {
+    return (
+      <div className="flex aspect-video items-center justify-center text-muted-foreground">
+        <Film className="h-12 w-12" />
+      </div>
+    );
+  }
+  return (
+    <div className="aspect-video w-full">
+      <YouTubePlayer videoId={videoId} />
+    </div>
+  );
+}

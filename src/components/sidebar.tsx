@@ -127,11 +127,11 @@ export function Sidebar({ onNavigate }: SidebarProps) {
               <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
             </span>
             <span className="text-xs font-medium text-foreground">
-              Motor local activo
+              Motor del navegador activo
             </span>
           </div>
           <p className="mt-1.5 text-[11px] leading-snug text-muted-foreground">
-            FFmpeg · Whisper · OpenCV disponibles en tu equipo.
+            ffmpeg.wasm · IA z-ai · IndexedDB. Procesamiento en tu navegador.
           </p>
         </div>
         <div className="mt-2 flex items-center justify-between px-1">
@@ -146,7 +146,7 @@ export function Sidebar({ onNavigate }: SidebarProps) {
             title="Proyecto open source"
           >
             <Github className="h-3.5 w-3.5" />
-            v0.1.0
+            v0.3.0
           </a>
         </div>
       </div>

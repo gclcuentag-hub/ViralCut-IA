@@ -1,38 +1,35 @@
 "use client";
 
-import { useMemo, useRef, useState, type MouseEvent } from "react";
+import { useCallback, useMemo, useState } from "react";
+import JSZip from "jszip";
 import {
-  Search,
-  Film,
-  SearchX,
-  Play,
-  Pause,
-  MoreVertical,
-  Pencil,
-  Download,
-  Copy,
-  Trash2,
-  Scissors,
-  CheckSquare,
-  Square,
-  Archive,
+  ArrowLeft,
   ArrowUpDown,
-  Filter as FilterIcon,
+  Clock,
+  Download,
+  Film,
+  Filter,
+  Loader2,
+  Package,
+  Play,
+  Scissors,
+  Sparkles,
   X,
 } from "lucide-react";
 
 import { useAppStore } from "@/lib/store";
 import { useAllClips, useProjects } from "@/hooks/use-projects";
-import { cn } from "@/lib/utils";
-import { formatDuration, formatRelativeDate } from "@/lib/format";
+import { getClipBlob, getManyClipBlobs } from "@/lib/idb-storage";
+import { downloadBlob, safeFilename } from "@/lib/media";
+import { formatDuration } from "@/lib/format";
 import { MOMENT_CATEGORIES, type Clip } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Input } from "@/components/ui/input";
-import { Separator } from "@/components/ui/separator";
+import { Progress } from "@/components/ui/progress";
 import {
   Select,
   SelectContent,
@@ -40,268 +37,279 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { EmptyState, ViralScoreBadge } from "@/components/shared";
 import { toast } from "@/components/ui/sonner";
 
-/**
- * Mapea el nombre de color de MOMENT_CATEGORIES a clases de tailwind
- * (border / bg / text) para usar en el badge de categoría del clip.
- */
-function getCategoryBadgeClass(color: string): string {
-  const map: Record<string, string> = {
-    amber: "bg-amber-500/15 text-amber-400 border-amber-500/30",
-    violet: "bg-violet-500/15 text-violet-400 border-violet-500/30",
-    rose: "bg-rose-500/15 text-rose-400 border-rose-500/30",
-    orange: "bg-orange-500/15 text-orange-400 border-orange-500/30",
-    sky: "bg-sky-500/15 text-sky-400 border-sky-500/30",
-    emerald: "bg-emerald-500/15 text-emerald-400 border-emerald-500/30",
-    red: "bg-red-500/15 text-red-400 border-red-500/30",
-    slate: "bg-slate-500/15 text-slate-300 border-slate-500/30",
-  };
-  return map[color] ?? map.slate;
-}
+/* ---------- Constantes de UI ---------- */
 
-/** Color sólido para el toggle de categoría activo. */
-function getCategoryActiveClass(color: string): string {
-  const map: Record<string, string> = {
-    amber: "bg-amber-500/20 text-amber-300 border-amber-500/50",
-    violet: "bg-violet-500/20 text-violet-300 border-violet-500/50",
-    rose: "bg-rose-500/20 text-rose-300 border-rose-500/50",
-    orange: "bg-orange-500/20 text-orange-300 border-orange-500/50",
-    sky: "bg-sky-500/20 text-sky-300 border-sky-500/50",
-    emerald: "bg-emerald-500/20 text-emerald-300 border-emerald-500/50",
-    red: "bg-red-500/20 text-red-300 border-red-500/50",
-    slate: "bg-slate-500/20 text-slate-200 border-slate-500/50",
-  };
-  return map[color] ?? map.slate;
-}
+type SortBy = "score" | "recent" | "shortest" | "longest";
 
-type SortOption = "score" | "recent" | "duration";
-
-const SORT_OPTIONS: { value: SortOption; label: string }[] = [
-  { value: "score", label: "Puntuación (mayor a menor)" },
+const SORT_OPTIONS: { value: SortBy; label: string }[] = [
+  { value: "score", label: "Mayor puntuación" },
   { value: "recent", label: "Más recientes" },
-  { value: "duration", label: "Duración (mayor a menor)" },
+  { value: "shortest", label: "Más cortos" },
+  { value: "longest", label: "Más largos" },
 ];
 
+// Opciones del filtro por categoría.
+// "all" representa "Todas". El resto son claves de MOMENT_CATEGORIES.
+const CATEGORY_FILTER_OPTIONS: { value: string; label: string }[] = [
+  { value: "all", label: "Todas" },
+  { value: "humor", label: "Humor" },
+  { value: "sorpresa", label: "Sorpresa" },
+  { value: "emocion", label: "Emoción" },
+  { value: "accion", label: "Acción" },
+  { value: "frase", label: "Frase" },
+  { value: "reaccion", label: "Reacción" },
+  { value: "tension", label: "Tensión" },
+  { value: "general", label: "General" },
+];
+
+/** Estados de clip que se muestran en la galería (ya renderizados). */
+const VISIBLE_STATUSES = new Set(["ready", "edited", "exported"]);
+
+/* ---------- Helpers ---------- */
+
+/** Mapea el color de MOMENT_CATEGORIES a clases tailwind para el badge. */
+function categoryBadgeClass(color: string | undefined): string {
+  switch (color) {
+    case "amber":
+      return "bg-amber-500/15 text-amber-400 border-amber-500/30";
+    case "violet":
+      return "bg-violet-500/15 text-violet-300 border-violet-500/30";
+    case "rose":
+      return "bg-rose-500/15 text-rose-300 border-rose-500/30";
+    case "orange":
+      return "bg-orange-500/15 text-orange-300 border-orange-500/30";
+    case "sky":
+      return "bg-sky-500/15 text-sky-300 border-sky-500/30";
+    case "emerald":
+      return "bg-emerald-500/15 text-emerald-300 border-emerald-500/30";
+    case "red":
+      return "bg-red-500/15 text-red-300 border-red-500/30";
+    default:
+      return "bg-muted/40 text-muted-foreground border-border";
+  }
+}
+
+/* ---------- Componente principal ---------- */
+
 export function ClipsView() {
-  // --- Store ---
-  const clips = useAppStore((s) => s.clips);
-  const projects = useAppStore((s) => s.projects);
+  const { clips } = useAllClips();
+  const { projects } = useProjects();
+
+  const activeProjectId = useAppStore((s) => s.activeProjectId);
   const navigate = useAppStore((s) => s.navigate);
-  const setClips = useAppStore((s) => s.setClips);
 
-  // Carga de datos: proyectos y todos los clips globales
-  useProjects();
-  useAllClips();
+  const [sortBy, setSortBy] = useState<SortBy>("score");
+  const [categoryFilter, setCategoryFilter] = useState<string>("all");
 
-  // --- Estado local de filtros / selección ---
-  const [selectedProjectId, setSelectedProjectId] = useState<string>("all");
-  const [sortBy, setSortBy] = useState<SortOption>("score");
-  const [searchQuery, setSearchQuery] = useState<string>("");
-  const [activeCategory, setActiveCategory] = useState<string>("all");
-  const [selectedClipIds, setSelectedClipIds] = useState<Set<string>>(
-    new Set()
+  // Selección múltiple para exportación por lotes.
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+
+  // Estado de descarga individual.
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+
+  // Estado de exportación por lotes.
+  const [batchDownloading, setBatchDownloading] = useState(false);
+  const [batchProgress, setBatchProgress] = useState(0);
+  const [batchPhase, setBatchPhase] = useState<"fetching" | "zipping" | null>(
+    null
   );
-  const [exportingZip, setExportingZip] = useState(false);
 
-  // --- Exportar selección a ZIP ---
-  const handleExportZip = async () => {
-    const ids = Array.from(selectedClipIds);
-    if (ids.length === 0) return;
-    setExportingZip(true);
-    const toastId = toast.loading("Generando ZIP...", {
-      description: `${ids.length} clip(s) seleccionado(s)`,
+  const activeProject = useMemo(() => {
+    if (!activeProjectId) return null;
+    return projects.find((p) => p.id === activeProjectId) ?? null;
+  }, [activeProjectId, projects]);
+
+  // Clips filtrados (solo los ya renderizados) y ordenados.
+  const visibleClips = useMemo(() => {
+    const filtered = clips
+      .filter((c) => VISIBLE_STATUSES.has(c.status))
+      .filter((c) => (activeProjectId ? c.projectId === activeProjectId : true))
+      .filter((c) => (categoryFilter === "all" ? true : c.category === categoryFilter));
+
+    const sorted = [...filtered].sort((a, b) => {
+      switch (sortBy) {
+        case "score":
+          return b.viralScore - a.viralScore;
+        case "recent":
+          return (
+            new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+          );
+        case "shortest":
+          return a.duration - b.duration;
+        case "longest":
+          return b.duration - a.duration;
+        default:
+          return 0;
+      }
     });
-    try {
-      const res = await fetch("/api/clips/export-zip", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ clipIds: ids }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Error");
-      // Descargar el ZIP
-      const a = document.createElement("a");
-      a.href = data.url;
-      a.download = data.zipName;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      toast.success("ZIP descargado", {
-        id: toastId,
-        description: `${data.clipCount} clip(s) en el archivo`,
-      });
-    } catch (err) {
-      toast.error("Error al generar ZIP", {
-        id: toastId,
-        description: err instanceof Error ? err.message : "Error desconocido",
-      });
-    } finally {
-      setExportingZip(false);
-    }
-  };
+    return sorted;
+  }, [clips, activeProjectId, categoryFilter, sortBy]);
 
-  // --- Lista filtrada + ordenada ---
-  const filteredClips = useMemo(() => {
-    let list = [...clips];
-
-    // Filtro por proyecto
-    if (selectedProjectId !== "all") {
-      list = list.filter((c) => c.projectId === selectedProjectId);
-    }
-
-    // Filtro por categoría
-    if (activeCategory !== "all") {
-      list = list.filter((c) => c.category === activeCategory);
-    }
-
-    // Filtro por búsqueda (descripción)
-    if (searchQuery.trim()) {
-      const q = searchQuery.trim().toLowerCase();
-      list = list.filter((c) => c.description?.toLowerCase().includes(q));
-    }
-
-    // Ordenación
-    list.sort((a, b) => {
-      if (sortBy === "score") return b.viralScore - a.viralScore;
-      if (sortBy === "duration") return b.duration - a.duration;
-      // recent
-      return (
-        new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-      );
-    });
-
-    return list;
-  }, [clips, selectedProjectId, activeCategory, searchQuery, sortBy]);
-
-  // --- Helpers de selección ---
-  const toggleClip = (id: string) => {
-    setSelectedClipIds((prev) => {
+  const toggleSelected = useCallback((id: string) => {
+    setSelected((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
-  };
+  }, []);
 
-  const selectAll = () => {
-    setSelectedClipIds(new Set(filteredClips.map((c) => c.id)));
-  };
+  const clearSelection = useCallback(() => {
+    setSelected(new Set());
+  }, []);
 
-  const clearSelection = () => {
-    setSelectedClipIds(new Set());
-  };
+  /* ---------- Descarga individual ---------- */
+  const handleDownload = useCallback(
+    async (clip: Clip) => {
+      if (!clip.clipBlobId) {
+        toast.warning("Clip no renderizado", {
+          description:
+            "Este clip aún no ha sido renderizado. Genéralo desde el editor.",
+        });
+        return;
+      }
+      setDownloadingId(clip.id);
+      try {
+        const blob = await getClipBlob(clip.clipBlobId);
+        if (!blob) {
+          toast.error("Clip no encontrado", {
+            description:
+              "No se ha podido encontrar el archivo del clip en el almacenamiento.",
+          });
+          return;
+        }
+        const filename = safeFilename(clip.description || "clip");
+        downloadBlob(blob, filename);
+        toast.success("Clip descargado", {
+          description: filename,
+        });
+      } catch (err) {
+        console.error("Error al descargar clip:", err);
+        toast.error("Error al descargar", {
+          description:
+            err instanceof Error ? err.message : "Error desconocido.",
+        });
+      } finally {
+        setDownloadingId(null);
+      }
+    },
+    []
+  );
 
-  const deleteSelected = () => {
-    const count = selectedClipIds.size;
-    setClips(clips.filter((c) => !selectedClipIds.has(c.id)));
-    clearSelection();
-    toast.success(`${count} clip(s) eliminado(s) de la biblioteca.`);
-  };
+  /* ---------- Exportación por lotes (ZIP) ---------- */
+  const handleBatchExport = useCallback(async () => {
+    if (selected.size === 0) return;
+    setBatchDownloading(true);
+    setBatchProgress(0);
+    setBatchPhase("fetching");
+    try {
+      const targetClips = visibleClips.filter(
+        (c) => selected.has(c.id) && c.clipBlobId
+      );
 
-  const deleteClip = (clip: Clip) => {
-    setClips(clips.filter((c) => c.id !== clip.id));
-    setSelectedClipIds((prev) => {
-      const next = new Set(prev);
-      next.delete(clip.id);
-      return next;
-    });
-    toast.success("Clip eliminado.");
-  };
+      if (targetClips.length === 0) {
+        toast.warning("Nada que exportar", {
+          description:
+            "Los clips seleccionados aún no han sido renderizados.",
+        });
+        setBatchDownloading(false);
+        setBatchPhase(null);
+        return;
+      }
 
-  const openEditor = (clip: Clip) => {
-    navigate("editor", { clipId: clip.id, projectId: clip.projectId });
-  };
+      const ids = targetClips.map((c) => c.clipBlobId as string);
+      const blobs = await getManyClipBlobs(ids);
 
-  // --- Helpers de UI ---
-  const hasAnyFilters =
-    selectedProjectId !== "all" ||
-    activeCategory !== "all" ||
-    searchQuery.trim() !== "";
+      const zip = new JSZip();
+      let added = 0;
+      targetClips.forEach((clip, i) => {
+        const blob = blobs[i];
+        if (!blob) return;
+        const entry = `clip_${i + 1}_${clip.viralScore}.mp4`;
+        zip.file(entry, blob);
+        added += 1;
+      });
 
-  const clearFilters = () => {
-    setSelectedProjectId("all");
-    setActiveCategory("all");
-    setSearchQuery("");
-    setSortBy("score");
-  };
+      if (added === 0) {
+        toast.error("Error al cargar clips", {
+          description: "No se han podido leer los blobs de los clips.",
+        });
+        return;
+      }
 
-  const categoryEntries = Object.entries(MOMENT_CATEGORIES);
+      setBatchPhase("zipping");
+      setBatchProgress(0);
+      const zipBlob = await zip.generateAsync(
+        { type: "blob", compression: "DEFLATE" },
+        (meta) => {
+          setBatchProgress(Math.round(meta.percent));
+        }
+      );
 
-  // --- Render ---
-  // 1) Estado: no hay clips en absoluto
-  if (clips.length === 0) {
-    return (
-      <div className="space-y-6">
-        <EmptyState
-          icon={Film}
-          title="Aún no hay clips"
-          description="Importa un vídeo y ejecuta el análisis para generar clips con potencial viral."
-          action={
-            <Button
-              onClick={() => navigate("new-project")}
-              className="gap-2 bg-gradient-to-r from-violet-600 to-violet-500 text-white hover:from-violet-500 hover:to-violet-400"
-            >
-              <Film className="h-4 w-4" />
-              Analizar vídeo
-            </Button>
-          }
-        />
-      </div>
-    );
-  }
+      const ts = new Date()
+        .toISOString()
+        .replace(/[:.]/g, "-")
+        .slice(0, 19);
+      const zipName = `viralcut_clips_${ts}.zip`;
+      downloadBlob(zipBlob, zipName);
 
+      toast.success("ZIP exportado", {
+        description: `${added} clips exportados correctamente.`,
+      });
+      clearSelection();
+    } catch (err) {
+      console.error("Error al exportar ZIP:", err);
+      toast.error("Error al exportar ZIP", {
+        description:
+          err instanceof Error ? err.message : "Error desconocido.",
+      });
+    } finally {
+      setBatchDownloading(false);
+      setBatchProgress(0);
+      setBatchPhase(null);
+    }
+  }, [selected, visibleClips, clearSelection]);
+
+  /* ---------- Render ---------- */
   return (
-    <div className="space-y-5">
-      {/* ===== Toolbar ===== */}
-      <div className="space-y-3">
-        {/* Fila de filtros principales */}
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:gap-3">
-          {/* Proyecto */}
-          <div className="flex flex-col gap-1.5">
-            <label className="text-xs font-medium text-muted-foreground">
-              Proyecto
-            </label>
-            <Select
-              value={selectedProjectId}
-              onValueChange={(v) => setSelectedProjectId(v)}
+    <div className="flex min-h-screen flex-col pb-28">
+      {/* Cabecera */}
+      <header className="mb-6">
+        {activeProjectId && (
+          <div className="mb-3">
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => navigate("dashboard")}
+              className="-ml-2 gap-1 text-muted-foreground hover:text-foreground"
             >
-              <SelectTrigger className="w-full sm:w-[220px]" aria-label="Filtrar por proyecto">
-                <SelectValue placeholder="Todos los proyectos" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">Todos los proyectos</SelectItem>
-                {projects.map((p) => (
-                  <SelectItem key={p.id} value={p.id}>
-                    {p.title}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+              <ArrowLeft className="h-4 w-4" />
+              Volver al panel
+            </Button>
+          </div>
+        )}
+
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+          <div>
+            <h1 className="text-2xl font-bold tracking-tight text-foreground">
+              Mis clips
+            </h1>
+            <p className="mt-1 text-sm text-muted-foreground">
+              {activeProject
+                ? `Proyecto: ${activeProject.title}`
+                : "Galería de clips verticales generados por la IA"}
+            </p>
           </div>
 
-          {/* Ordenar */}
-          <div className="flex flex-col gap-1.5">
-            <label className="text-xs font-medium text-muted-foreground">
-              Ordenar
-            </label>
-            <Select
-              value={sortBy}
-              onValueChange={(v) => setSortBy(v as SortOption)}
-            >
-              <SelectTrigger className="w-full sm:w-[240px]" aria-label="Ordenar clips">
-                <span className="flex items-center gap-2">
-                  <ArrowUpDown className="h-3.5 w-3.5 opacity-60" />
-                  <SelectValue />
-                </span>
+          {/* Controles: orden + filtro por categoría */}
+          <div className="flex flex-wrap items-center gap-2">
+            <Select value={sortBy} onValueChange={(v) => setSortBy(v as SortBy)}>
+              <SelectTrigger className="w-[180px]" aria-label="Ordenar clips">
+                <ArrowUpDown className="h-4 w-4 text-muted-foreground" />
+                <SelectValue />
               </SelectTrigger>
               <SelectContent>
                 {SORT_OPTIONS.map((opt) => (
@@ -311,492 +319,248 @@ export function ClipsView() {
                 ))}
               </SelectContent>
             </Select>
-          </div>
 
-          {/* Búsqueda */}
-          <div className="flex flex-1 flex-col gap-1.5">
-            <label className="text-xs font-medium text-muted-foreground">
-              Buscar
-            </label>
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-              <Input
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Buscar por descripción..."
-                className="pl-8 pr-8"
-                aria-label="Buscar clips por descripción"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => setSearchQuery("")}
-                  aria-label="Limpiar búsqueda"
-                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground transition-colors hover:text-foreground"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* Fila de categorías (horizontal scroll en móvil) */}
-        <div className="flex items-center gap-2">
-          <span className="hidden shrink-0 items-center gap-1.5 text-xs font-medium text-muted-foreground sm:inline-flex">
-            <FilterIcon className="h-3.5 w-3.5" />
-            Categoría:
-          </span>
-          <div className="-mx-1 flex items-center gap-2 overflow-x-auto px-1 pb-1 [scrollbar-width:thin]">
-            {/* "Todos" toggle */}
-            <CategoryToggle
-              label="Todos"
-              active={activeCategory === "all"}
-              onClick={() => setActiveCategory("all")}
-            />
-            {categoryEntries.map(([key, def]) => (
-              <CategoryToggle
-                key={key}
-                label={def.label}
-                color={def.color}
-                active={activeCategory === key}
-                onClick={() => setActiveCategory(key)}
-              />
-            ))}
-          </div>
-        </div>
-      </div>
-
-      {/* ===== Barra de selección ===== */}
-      {selectedClipIds.size > 0 && (
-        <div className="sticky top-2 z-30 flex flex-wrap items-center gap-2 rounded-xl border border-violet-500/30 bg-violet-500/10 px-3 py-2.5 backdrop-blur supports-[backdrop-filter]:bg-violet-500/15">
-          <span className="flex items-center gap-2 text-sm font-medium text-foreground">
-            <CheckSquare className="h-4 w-4 text-violet-300" />
-            {selectedClipIds.size} clip(s) seleccionado(s)
-          </span>
-
-          <Separator orientation="vertical" className="mx-1 h-5" />
-
-          <Button
-            size="sm"
-            variant="ghost"
-            className="h-8 gap-1.5 text-xs"
-            onClick={selectAll}
-          >
-            <CheckSquare className="h-3.5 w-3.5" />
-            Seleccionar todos
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            className="h-8 gap-1.5 text-xs"
-            onClick={clearSelection}
-          >
-            <Square className="h-3.5 w-3.5" />
-            Limpiar selección
-          </Button>
-
-          <div className="ml-auto flex flex-wrap items-center gap-2">
-            <Button
-              size="sm"
-              variant="outline"
-              className="h-8 gap-1.5 border-violet-500/40 bg-violet-500/10 text-violet-300 hover:bg-violet-500/20 hover:text-violet-200"
-              onClick={handleExportZip}
-              disabled={exportingZip}
+            <Select
+              value={categoryFilter}
+              onValueChange={(v) => setCategoryFilter(v)}
             >
-              <Archive className="h-3.5 w-3.5" />
-              {exportingZip ? "Generando..." : "Descargar ZIP"}
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              className="h-8 gap-1.5 border-red-500/40 bg-red-500/5 text-red-400 hover:bg-red-500/15 hover:text-red-300"
-              onClick={deleteSelected}
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              Eliminar
-            </Button>
+              <SelectTrigger className="w-[160px]" aria-label="Filtrar por categoría">
+                <Filter className="h-4 w-4 text-muted-foreground" />
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {CATEGORY_FILTER_OPTIONS.map((opt) => (
+                  <SelectItem key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
         </div>
-      )}
 
-      {/* ===== Grid de clips o estado vacío ===== */}
-      {filteredClips.length === 0 ? (
+        {/* Conteo de resultados */}
+        {visibleClips.length > 0 && (
+          <p className="mt-3 text-xs text-muted-foreground">
+            {visibleClips.length} clip{visibleClips.length !== 1 ? "s" : ""}{" "}
+            {activeProjectId ? "en este proyecto" : "en total"}
+          </p>
+        )}
+      </header>
+
+      {/* Grid de clips o estado vacío */}
+      {visibleClips.length === 0 ? (
         <EmptyState
-          icon={SearchX}
-          title="Sin resultados"
-          description="No hay clips que coincidan con los filtros seleccionados. Prueba a ajustar la búsqueda, el proyecto o la categoría."
+          icon={Scissors}
+          title="Aún no hay clips"
+          description="Importa un vídeo y la IA generará clips verticales automáticamente."
           action={
             <Button
-              variant="outline"
-              size="sm"
-              onClick={clearFilters}
-              className="gap-2"
+              onClick={() => navigate("new-project")}
+              className="bg-gradient-to-r from-violet-600 to-blue-600 text-white hover:opacity-90"
             >
-              <X className="h-4 w-4" />
-              Limpiar filtros
+              <Sparkles className="h-4 w-4" />
+              Nuevo proyecto
             </Button>
           }
         />
       ) : (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-          {filteredClips.map((clip) => (
-            <ClipCard
-              key={clip.id}
-              clip={clip}
-              projectSourceFile={projects.find((p) => p.id === clip.projectId)?.sourceFile ?? null}
-              projectYoutubeId={(() => {
-                const p = projects.find((p) => p.id === clip.projectId);
-                if (!p?.analysisConfig) return null;
-                try {
-                  return JSON.parse(p.analysisConfig).youtubeId ?? null;
-                } catch {
-                  return null;
-                }
-              })()}
-              isSelected={selectedClipIds.has(clip.id)}
-              onToggleSelect={() => toggleClip(clip.id)}
-              onOpenEditor={() => openEditor(clip)}
-              onDelete={() => deleteClip(clip)}
-            />
-          ))}
+        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+          {visibleClips.map((clip) => {
+            const catMeta = MOMENT_CATEGORIES[clip.category];
+            const catLabel = catMeta?.label ?? clip.category;
+            const catColor = catMeta?.color;
+            const isSelected = selected.has(clip.id);
+            const isDownloading = downloadingId === clip.id;
+
+            return (
+              <Card
+                key={clip.id}
+                className={cn(
+                  "gap-0 overflow-hidden rounded-xl border p-0 transition-all",
+                  isSelected
+                    ? "border-violet-500/60 ring-2 ring-violet-500/30"
+                    : "border-border bg-card/50 hover:border-violet-500/40"
+                )}
+              >
+                {/* Miniatura vertical 9:16 */}
+                <div className="group relative aspect-[9/16] overflow-hidden bg-muted/30">
+                  {clip.thumbnailUrl ? (
+                    <img
+                      src={clip.thumbnailUrl}
+                      alt={clip.description || "Clip"}
+                      className="absolute inset-0 h-full w-full object-cover"
+                      loading="lazy"
+                    />
+                  ) : (
+                    <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-b from-violet-600/30 to-blue-600/30">
+                      <Film className="h-10 w-10 text-violet-200/70" />
+                    </div>
+                  )}
+
+                  {/* Badge de puntuación (arriba-izquierda) */}
+                  <div className="pointer-events-none absolute left-2 top-2 z-20">
+                    <ViralScoreBadge score={clip.viralScore} size="sm" />
+                  </div>
+
+                  {/* Checkbox de selección (arriba-derecha) */}
+                  <div
+                    className="absolute right-2 top-2 z-30"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <Checkbox
+                      checked={isSelected}
+                      onCheckedChange={() => toggleSelected(clip.id)}
+                      aria-label={`Seleccionar clip ${clip.id}`}
+                      className="h-5 w-5 border-white/60 bg-black/40 backdrop-blur data-[state=checked]:border-violet-500 data-[state=checked]:bg-violet-600"
+                    />
+                  </div>
+
+                  {/* Badge de duración (abajo-izquierda) */}
+                  <div className="pointer-events-none absolute bottom-2 left-2 z-20 flex items-center gap-1 rounded-md bg-black/70 px-1.5 py-0.5 text-[10px] font-medium text-white backdrop-blur">
+                    <Clock className="h-3 w-3" />
+                    {formatDuration(clip.duration)}
+                  </div>
+
+                  {/* Botón Play (centro, aparece en hover) */}
+                  <button
+                    type="button"
+                    onClick={() => navigate("editor", { clipId: clip.id })}
+                    aria-label="Abrir clip en el editor"
+                    className="absolute inset-0 z-10 flex items-center justify-center bg-black/40 opacity-0 transition-opacity duration-200 group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/60"
+                  >
+                    <span className="flex h-12 w-12 items-center justify-center rounded-full bg-gradient-to-r from-violet-600 to-blue-600 text-white shadow-lg shadow-violet-900/40">
+                      <Play className="h-5 w-5 fill-current" />
+                    </span>
+                  </button>
+                </div>
+
+                {/* Cuerpo de la tarjeta */}
+                <div className="flex flex-col gap-2 p-3">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Badge
+                      variant="outline"
+                      className={cn(
+                        "border text-[10px] font-medium",
+                        categoryBadgeClass(catColor)
+                      )}
+                    >
+                      {catLabel}
+                    </Badge>
+                    {clip.emotion && (
+                      <Badge
+                        variant="outline"
+                        className="border-border bg-muted/40 text-[10px] font-medium text-muted-foreground"
+                      >
+                        {clip.emotion}
+                      </Badge>
+                    )}
+                  </div>
+
+                  <p
+                    className="line-clamp-2 min-h-[2rem] text-xs leading-snug text-muted-foreground"
+                    title={clip.description}
+                  >
+                    {clip.description || "Sin descripción"}
+                  </p>
+
+                  <div className="mt-1 flex items-center gap-1.5">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 flex-1 gap-1 px-2 text-xs"
+                      onClick={() =>
+                        navigate("editor", { clipId: clip.id })
+                      }
+                    >
+                      <Scissors className="h-3.5 w-3.5" />
+                      Editar
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      className="h-7 gap-1 px-2 text-xs"
+                      onClick={() => handleDownload(clip)}
+                      disabled={isDownloading}
+                    >
+                      {isDownloading ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Download className="h-3.5 w-3.5" />
+                      )}
+                      Descargar
+                    </Button>
+                  </div>
+                </div>
+              </Card>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Barra fija de exportación por lotes */}
+      {selected.size > 0 && (
+        <div className="fixed bottom-0 left-0 right-0 z-50 border-t border-border bg-card/95 backdrop-blur supports-[backdrop-filter]:bg-card/80">
+          <div className="mx-auto max-w-7xl px-4 py-3">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-center gap-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-violet-500/15 text-violet-300">
+                  <Package className="h-4 w-4" />
+                </div>
+                <div>
+                  <p className="text-sm font-semibold text-foreground">
+                    {selected.size} clip{selected.size !== 1 ? "s" : ""}{" "}
+                    seleccionado{selected.size !== 1 ? "s" : ""}
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    Exporta los clips seleccionados como un archivo ZIP
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={clearSelection}
+                  disabled={batchDownloading}
+                >
+                  <X className="h-4 w-4" />
+                  Limpiar
+                </Button>
+                <Button
+                  size="sm"
+                  onClick={handleBatchExport}
+                  disabled={batchDownloading}
+                  className="bg-gradient-to-r from-violet-600 to-blue-600 text-white hover:opacity-90"
+                >
+                  {batchDownloading ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Package className="h-4 w-4" />
+                  )}
+                  Exportar ZIP ({selected.size})
+                </Button>
+              </div>
+            </div>
+
+            {batchDownloading && (
+              <div className="mt-3 flex items-center gap-3">
+                <Progress
+                  value={batchProgress}
+                  className="h-1.5 flex-1 bg-muted"
+                />
+                <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                  {batchPhase === "fetching"
+                    ? `Cargando clips ${batchProgress}%`
+                    : `Comprimiendo ZIP ${batchProgress}%`}
+                </span>
+              </div>
+            )}
+          </div>
         </div>
       )}
     </div>
-  );
-}
-
-/* ============================================================
- * Componentes internos
- * ========================================================== */
-
-/** Toggle de categoría: pequeño badge clickeable. */
-function CategoryToggle({
-  label,
-  color,
-  active,
-  onClick,
-}: {
-  label: string;
-  color?: string;
-  active: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-pressed={active}
-      className={cn(
-        "inline-flex shrink-0 items-center rounded-full border px-3 py-1 text-xs font-medium transition-colors",
-        active
-          ? color
-            ? getCategoryActiveClass(color)
-            : "border-violet-500/50 bg-violet-500/20 text-violet-200"
-          : "border-border bg-card/60 text-muted-foreground hover:bg-accent hover:text-foreground"
-      )}
-    >
-      {label}
-    </button>
-  );
-}
-
-/** Tarjeta individual de clip. */
-function ClipCard({
-  clip,
-  projectSourceFile,
-  projectYoutubeId,
-  isSelected,
-  onToggleSelect,
-  onOpenEditor,
-  onDelete,
-}: {
-  clip: Clip;
-  projectSourceFile: string | null;
-  projectYoutubeId: string | null;
-  isSelected: boolean;
-  onToggleSelect: () => void;
-  onOpenEditor: () => void;
-  onDelete: () => void;
-}) {
-  const category = MOMENT_CATEGORIES[clip.category] ?? MOMENT_CATEGORIES.general;
-  const [isPlayingInline, setIsPlayingInline] = useState(false);
-  const [showYouTubeInline, setShowYouTubeInline] = useState(false);
-  const videoRef = useRef<HTMLVideoElement>(null);
-
-  // Fuente de vídeo para reproducción inline:
-  // 1) clip.outputFile (clip recortado real)
-  // 2) vídeo fuente del proyecto (con offset del clip)
-  // 3) YouTube embed (si el proyecto es de YouTube)
-  const inlineVideoSrc = clip.outputFile
-    ? `/api/files/${encodeURIComponent(clip.outputFile)}?type=video&clips=1`
-    : projectSourceFile
-      ? `/api/files/${encodeURIComponent(projectSourceFile)}?type=video`
-      : null;
-
-  // Poster fallback: miniatura del clip, miniatura de YouTube, o placeholder
-  const posterSrc = clip.thumbnailUrl
-    ? `/api/files/${encodeURIComponent(clip.thumbnailUrl)}?type=thumb`
-    : projectYoutubeId
-      ? `https://img.youtube.com/vi/${projectYoutubeId}/hqdefault.jpg`
-      : null;
-
-  // Detener la propagación del checkbox dentro del overlay.
-  const handleCheckboxClick = (e: MouseEvent) => {
-    e.stopPropagation();
-    onToggleSelect();
-  };
-
-  // Reproducción inline: alterna play/pausa del vídeo en la miniatura
-  const handleInlinePlay = (e: MouseEvent) => {
-    e.stopPropagation();
-    // Si es YouTube, mostrar el embed inline
-    if (projectYoutubeId && !inlineVideoSrc) {
-      setShowYouTubeInline(true);
-      setIsPlayingInline(true);
-      return;
-    }
-    const v = videoRef.current;
-    if (!v || !inlineVideoSrc) {
-      onOpenEditor();
-      return;
-    }
-    if (v.paused) {
-      // Si es vídeo fuente (no recortado), situar en el inicio del clip
-      if (!clip.outputFile && projectSourceFile) {
-        v.currentTime = clip.startTime;
-      }
-      void v.play();
-      setIsPlayingInline(true);
-    } else {
-      v.pause();
-      setIsPlayingInline(false);
-    }
-  };
-
-  // Detener propagación del menú dropdown para que no abra el editor.
-  const handleMenuClick = (e: MouseEvent) => {
-    e.stopPropagation();
-  };
-
-  const handleDownload = (e: MouseEvent) => {
-    e.stopPropagation();
-    if (clip.outputFile) {
-      const a = document.createElement("a");
-      a.href = `/api/files/${encodeURIComponent(clip.outputFile)}?type=video&clips=1`;
-      a.download = `${clip.description.replace(/[^a-zA-Z0-9-_]/g, "_").slice(0, 50)}.mp4`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      toast.success("Descargando clip en MP4 (9:16)");
-    } else {
-      toast.info("Este clip no tiene archivo recortado todavía.");
-    }
-  };
-
-  const handleDuplicate = (e: MouseEvent) => {
-    e.stopPropagation();
-    toast.info("La duplicación de clips estará disponible en la FASE 4.");
-  };
-
-  const handleDelete = (e: MouseEvent) => {
-    e.stopPropagation();
-    onDelete();
-  };
-
-  return (
-    <Card
-      className={cn(
-        "group gap-0 overflow-hidden p-0 transition-all hover:border-violet-500/40 hover:shadow-lg hover:shadow-violet-900/10",
-        isSelected && "border-violet-500/60 ring-2 ring-violet-500/30"
-      )}
-    >
-      {/* ===== Thumbnail ===== */}
-      <div
-        role="button"
-        tabIndex={0}
-        aria-label={`Abrir editor del clip: ${clip.description}`}
-        onClick={onOpenEditor}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            onOpenEditor();
-          }
-        }}
-        className="relative aspect-video cursor-pointer overflow-hidden bg-gradient-to-br from-violet-600/30 via-violet-700/20 to-blue-600/30 outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
-      >
-        {/* Embed de YouTube inline (cuando se pulsa play en un clip de YouTube) */}
-        {showYouTubeInline && projectYoutubeId ? (
-          <iframe
-            src={`https://www.youtube-nocookie.com/embed/${projectYoutubeId}?start=${Math.floor(clip.startTime)}&end=${Math.ceil(clip.endTime)}&autoplay=1&rel=0&modestbranding=1&playsinline=1`}
-            title={`Clip: ${clip.description}`}
-            className="absolute inset-0 h-full w-full"
-            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-            allowFullScreen
-          />
-        ) : inlineVideoSrc ? (
-          <video
-            ref={videoRef}
-            src={inlineVideoSrc}
-            poster={posterSrc ?? undefined}
-            preload="metadata"
-            playsInline
-            controls
-            className="absolute inset-0 h-full w-full object-cover"
-            onPlay={() => setIsPlayingInline(true)}
-            onPause={() => setIsPlayingInline(false)}
-            onEnded={() => setIsPlayingInline(false)}
-            onClick={(e) => {
-              e.stopPropagation();
-              handleInlinePlay(e);
-            }}
-          />
-        ) : posterSrc ? (
-          <img
-            src={posterSrc}
-            alt={`Miniatura de ${clip.description}`}
-            loading="lazy"
-            className="absolute inset-0 h-full w-full object-cover"
-          />
-        ) : (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-            <Scissors className="h-12 w-12 text-white/20" aria-hidden="true" />
-          </div>
-        )}
-
-        {/* Overlay oscuro para legibilidad de los badges (se oculta al reproducir) */}
-        {!isPlayingInline && (
-          <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-black/20" />
-        )}
-
-        {/* Indicador de reproducción en curso */}
-        {isPlayingInline && (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-            <span className="flex h-12 w-12 items-center justify-center rounded-full bg-black/60 backdrop-blur-sm">
-              <Pause className="h-5 w-5 fill-white text-white" />
-            </span>
-          </div>
-        )}
-
-        {/* Checkbox top-left */}
-        <div className="absolute left-2 top-2 z-10">
-          <label className="flex cursor-pointer items-center justify-center rounded-md bg-black/40 p-1 backdrop-blur-sm transition-colors hover:bg-black/60">
-            <Checkbox
-              checked={isSelected}
-              onCheckedChange={onToggleSelect}
-              onClick={handleCheckboxClick}
-              aria-label={`Seleccionar clip: ${clip.description}`}
-              className="border-white/60 data-[state=checked]:border-violet-500 data-[state=checked]:bg-violet-500"
-            />
-          </label>
-        </div>
-
-        {/* Categoría top-right */}
-        <div className="absolute right-2 top-2 z-10">
-          <Badge
-            variant="outline"
-            className={cn(
-              "border backdrop-blur-sm",
-              getCategoryBadgeClass(category.color)
-            )}
-          >
-            {category.label}
-          </Badge>
-        </div>
-
-        {/* Duración bottom-left */}
-        <div className="absolute bottom-2 left-2 z-10">
-          <span className="rounded-md bg-black/60 px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-white backdrop-blur-sm">
-            {formatDuration(clip.duration)}
-          </span>
-        </div>
-
-        {/* Play button bottom-right — reproduce inline si hay vídeo, si no abre editor */}
-        <div className="absolute bottom-2 right-2 z-10">
-          <button
-            type="button"
-            onClick={handleInlinePlay}
-            aria-label={isPlayingInline ? "Pausar clip" : "Reproducir clip"}
-            className="flex h-9 w-9 items-center justify-center rounded-full bg-white/90 text-violet-700 shadow-md transition-all hover:scale-105 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
-          >
-            {isPlayingInline ? (
-              <Pause className="h-4 w-4 fill-current" />
-            ) : (
-              <Play className="h-4 w-4 translate-x-px fill-current" />
-            )}
-          </button>
-        </div>
-      </div>
-
-      {/* ===== Body ===== */}
-      <div className="space-y-2 p-3">
-        {/* Top: puntuación + descripción */}
-        <div className="flex items-start gap-2.5">
-          <ViralScoreBadge score={clip.viralScore} size="sm" />
-          <div className="min-w-0 flex-1">
-            <p className="line-clamp-2 text-sm font-medium leading-snug text-foreground">
-              {clip.description}
-            </p>
-          </div>
-        </div>
-
-        {/* Snippet de transcripción */}
-        {clip.transcript && (
-          <p className="line-clamp-1 truncate text-xs italic text-muted-foreground">
-            &ldquo;{clip.transcript}&rdquo;
-          </p>
-        )}
-
-        <Separator className="my-1" />
-
-        {/* Bottom: fecha + menú */}
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] text-muted-foreground">
-            {formatRelativeDate(clip.createdAt)}
-          </span>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="h-7 w-7 text-muted-foreground hover:text-foreground"
-                aria-label="Acciones del clip"
-                onClick={handleMenuClick}
-              >
-                <MoreVertical className="h-4 w-4" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" onClick={handleMenuClick}>
-              <DropdownMenuItem
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onOpenEditor();
-                }}
-              >
-                <Pencil className="h-3.5 w-3.5" />
-                Editar
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={handleDownload}>
-                <Download className="h-3.5 w-3.5" />
-                Descargar MP4
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={handleDuplicate}>
-                <Copy className="h-3.5 w-3.5" />
-                Duplicar
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
-                onClick={handleDelete}
-                className="text-red-400 focus:text-red-300 focus:bg-red-500/10"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                Eliminar
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-      </div>
-    </Card>
   );
 }
 

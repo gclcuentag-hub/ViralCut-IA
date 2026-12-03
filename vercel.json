@@ -1,4 +1,4 @@
 {
-  "buildCommand": "node scripts/vercel-build.mjs",
-  "framework": "nextjs"
+  "framework": "nextjs",
+  "buildCommand": "next build"
 }

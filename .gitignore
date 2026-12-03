@@ -36,19 +36,47 @@ yarn-error.log*
 # vercel
 .vercel
 
-
 # typescript
 *.tsbuildinfo
 next-env.d.ts
-local-*
+
+# IDE / editor
+.idea
+.vscode
 .claude
 .z-ai-config
+
+# logs
 *.log
 dev.log
 dev.out.log
-test
-prompt
-
 server.log
-# Skills directory
+
+# Skills directory (internal)
 /skills/
+
+# Prisma generated client (regenerated on install)
+/src/generated/
+
+# Local runtime artifacts
+/tmp/
+
+# Workspace artifacts (no son parte de la app)
+/upload/
+/tool-results/
+/agent-ctx/
+/download/
+/.zscripts/
+/examples/
+/skills/
+
+# Gateway config local (se gestiona fuera del repo)
+/Caddyfile
+
+# Storage local (sólo desarrollo local; el de Vercel es efímero)
+/storage/uploads/*
+!/storage/uploads/.gitkeep
+/storage/clips/*
+!/storage/clips/.gitkeep
+/storage/thumbnails/*
+!/storage/thumbnails/.gitkeep

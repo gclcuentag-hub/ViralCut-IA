@@ -18,11 +18,11 @@ export function Footer() {
         <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
           <span className="flex items-center gap-1.5">
             <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
-            Procesamiento 100% local
+            Procesamiento en el navegador
           </span>
           <span className="hidden md:inline">·</span>
           <span>
-            Hecho con <Heart className="inline h-3 w-3 fill-violet-400 text-violet-400" /> usando Next.js · FFmpeg · Whisper
+            Hecho con <Heart className="inline h-3 w-3 fill-violet-400 text-violet-400" /> usando Next.js · ffmpeg.wasm · IA z-ai
           </span>
         </div>
       </div>

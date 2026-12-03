@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useRef, useCallback } from "react";
 import {
   Sparkles,
   Link as LinkIcon,
@@ -18,11 +18,8 @@ import {
   Scissors,
   Clock,
   Smartphone,
-  Square,
-  RectangleHorizontal,
   Subtitles,
   Languages,
-  X,
   Info,
   Wand2,
 } from "lucide-react";
@@ -30,6 +27,8 @@ import {
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/lib/store";
 import { createLocalProject } from "@/lib/local-db";
+import { saveVideoBlob } from "@/lib/idb-storage";
+import { getVideoMetadata } from "@/lib/ffmpeg-wasm";
 import { toast } from "@/components/ui/sonner";
 import {
   detectPlatform,
@@ -41,8 +40,10 @@ import {
 import {
   CONTENT_TYPES,
   RECOMMENDED_DURATIONS,
+  SUBTITLE_STYLES,
   type ContentType,
-  type Project,
+  type AnalysisConfig,
+  type Platform,
 } from "@/lib/types";
 
 import { Button } from "@/components/ui/button";
@@ -59,7 +60,6 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
-import { Progress } from "@/components/ui/progress";
 import { Separator } from "@/components/ui/separator";
 import {
   Select,
@@ -68,736 +68,489 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-
-type OutputFormat = "9:16" | "1:1" | "16:9";
-
-const PLATFORM_BADGES: {
-  key: string;
-  label: string;
-  icon: React.ComponentType<{ className?: string }>;
-  color: string;
-}[] = [
-  {
-    key: "youtube",
-    label: "YouTube",
-    icon: Youtube,
-    color: "border-red-500/30 bg-red-500/10 text-red-400",
-  },
-  {
-    key: "twitch",
-    label: "Twitch",
-    icon: Twitch,
-    color: "border-violet-500/30 bg-violet-500/10 text-violet-400",
-  },
-  {
-    key: "kick",
-    label: "Kick",
-    icon: Gamepad2,
-    color: "border-emerald-500/30 bg-emerald-500/10 text-emerald-400",
-  },
-  {
-    key: "file",
-    label: "MP4/MOV/MKV/WebM",
-    icon: FileVideo,
-    color: "border-blue-500/30 bg-blue-500/10 text-blue-400",
-  },
-];
-
-const PLATFORM_LABEL: Record<string, string> = {
-  youtube: "YouTube",
-  twitch: "Twitch",
-  kick: "Kick",
-  other: "Archivo de vídeo",
-  local: "Archivo local",
-};
-
-const OUTPUT_FORMATS: {
-  value: OutputFormat;
-  label: string;
-  desc: string;
-  icon: React.ComponentType<{ className?: string }>;
-}[] = [
-  {
-    value: "9:16",
-    label: "9:16 Vertical",
-    desc: "Reels / Shorts / TikTok",
-    icon: Smartphone,
-  },
-  {
-    value: "1:1",
-    label: "1:1 Cuadrado",
-    desc: "Feed de Instagram",
-    icon: Square,
-  },
-  {
-    value: "16:9",
-    label: "16:9 Horizontal",
-    desc: "YouTube / X",
-    icon: RectangleHorizontal,
-  },
-];
-
-const LANGUAGES = [
-  { value: "es", label: "Español" },
-  { value: "en", label: "Inglés" },
-  { value: "auto", label: "Auto-detectar" },
-];
-
-/** Convierte un nombre de archivo en un título legible. */
-function deriveTitleFromFilename(name: string): string {
-  const dot = name.lastIndexOf(".");
-  const base = dot > 0 ? name.slice(0, dot) : name;
-  return base
-    .replace(/[_\-]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-/** Fila del resumen en el panel derecho. */
-function SummaryRow({
-  icon: Icon,
-  label,
-  value,
-  truncate,
-}: {
-  icon: React.ComponentType<{ className?: string }>;
-  label: string;
-  value: string;
-  truncate?: boolean;
-}) {
-  return (
-    <li className="flex items-center gap-3">
-      <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
-        <Icon className="h-3.5 w-3.5" />
-      </div>
-      <div className="flex min-w-0 flex-1 items-center justify-between gap-2">
-        <span className="text-xs text-muted-foreground">{label}</span>
-        <span
-          className={cn(
-            "text-xs font-medium text-foreground",
-            truncate && "truncate"
-          )}
-          title={truncate ? value : undefined}
-        >
-          {value}
-        </span>
-      </div>
-    </li>
-  );
-}
+import { Badge } from "@/components/ui/badge";
 
 export function NewProjectView() {
   const navigate = useAppStore((s) => s.navigate);
   const upsertProject = useAppStore((s) => s.upsertProject);
 
-  const [activeTab, setActiveTab] = useState<"url" | "upload">("url");
+  const [tab, setTab] = useState<"upload" | "url">("upload");
   const [url, setUrl] = useState("");
-  const [urlPlatform, setUrlPlatform] = useState<{
-    platform: string;
-    valid: boolean;
-    reason?: string;
-  } | null>(null);
-  const [uploadFile, setUploadFile] = useState<File | null>(null);
-  const [uploadProgress, setUploadProgress] = useState(0);
+  const [file, setFile] = useState<File | null>(null);
+  const [filePreview, setFilePreview] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
-  const [sourceFile, setSourceFile] = useState<string | null>(null);
-  const [originalName, setOriginalName] = useState<string | null>(null);
-  const [uploadMeta, setUploadMeta] = useState<{
-    thumbnail?: string | null;
-    duration?: number;
-    resolution?: string | null;
-  }>({});
-  const [title, setTitle] = useState("");
+  const [readingMeta, setReadingMeta] = useState(false);
+  const [videoMeta, setVideoMeta] = useState<{ duration: number; width: number; height: number } | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Configuración de análisis
   const [contentType, setContentType] = useState<ContentType>("general");
-  const [numClips, setNumClips] = useState(10);
+  const [numClips, setNumClips] = useState(5);
   const [minDuration, setMinDuration] = useState(15);
-  const [maxDuration, setMaxDuration] = useState(60);
-  const [outputFormat, setOutputFormat] = useState<OutputFormat>("9:16");
+  const [maxDuration, setMaxDuration] = useState(45);
   const [autoSubtitles, setAutoSubtitles] = useState(true);
+  const [subtitleStyle, setSubtitleStyle] = useState("tiktok");
   const [language, setLanguage] = useState("es");
-  const [submitting, setSubmitting] = useState(false);
+  const [quality, setQuality] = useState<"720p" | "1080p">("1080p");
 
-  // Detección de plataforma en vivo cuando cambia la URL.
-  useEffect(() => {
-    if (!url.trim()) {
-      setUrlPlatform(null);
-      return;
-    }
-    setUrlPlatform(detectPlatform(url));
-  }, [url]);
+  // ============ Manejo de archivo ============
 
-  // Prefill del título al detectar una URL válida (solo si está vacío).
-  useEffect(() => {
-    if (urlPlatform?.valid) {
-      setTitle(
-        (prev) =>
-          prev || `Vídeo de ${PLATFORM_LABEL[urlPlatform.platform] ?? "vídeo"}`
-      );
-    }
-  }, [urlPlatform]);
+  const handleFileSelect = useCallback(
+    async (selectedFile: File | null) => {
+      if (!selectedFile) return;
 
-  /** Procesa el archivo seleccionado: valida y sube a /api/upload. */
-  const processFile = async (file: File) => {
-    if (uploading) return;
-
-    const ext = "." + (file.name.split(".").pop() ?? "").toLowerCase();
-    if (!ALLOWED_VIDEO_EXTENSIONS.includes(ext)) {
-      toast.error("Formato no soportado", {
-        description: `Permitidos: ${ALLOWED_VIDEO_EXTENSIONS.join(", ")}.`,
-      });
-      return;
-    }
-    if (file.size > MAX_UPLOAD_SIZE) {
-      toast.error("Archivo demasiado grande", {
-        description: "El tamaño máximo es de 2 GB.",
-      });
-      return;
-    }
-
-    setUploadFile(file);
-    setUploading(true);
-    setUploadProgress(5);
-
-    const formData = new FormData();
-    formData.append("file", file);
-
-    // Simulación de progreso (fetch no expone progreso de subida real).
-    const interval = setInterval(() => {
-      setUploadProgress((p) => Math.min(p + Math.random() * 12, 90));
-    }, 250);
-
-    try {
-      const res = await fetch("/api/upload", {
-        method: "POST",
-        body: formData,
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "No se pudo subir el archivo.");
+      // Validar extensión
+      const ext = selectedFile.name.split(".").pop()?.toLowerCase();
+      if (!ext || !ALLOWED_VIDEO_EXTENSIONS.includes(`.${ext}`)) {
+        toast.error("Formato no soportado", {
+          description: `Formatos válidos: ${ALLOWED_VIDEO_EXTENSIONS.join(", ")}`,
+        });
+        return;
       }
-      clearInterval(interval);
-      setUploadProgress(100);
-      setSourceFile(data.sourceFile);
-      setOriginalName(data.originalName);
-      setUploadMeta({
-        thumbnail: data.thumbnail ?? null,
-        duration: data.duration ?? 0,
-        resolution: data.resolution ?? null,
-      });
-      setTitle(deriveTitleFromFilename(data.originalName));
-      toast.success("Archivo subido", {
-        description: `${data.originalName} · ${formatBytes(data.size)}${
-          data.duration ? ` · ${formatDuration(data.duration)}` : ""
-        }`,
-      });
+
+      // Validar tamaño
+      if (selectedFile.size > MAX_UPLOAD_SIZE) {
+        toast.error("Archivo demasiado grande", {
+          description: `Máximo ${formatBytes(MAX_UPLOAD_SIZE)}. Tu archivo: ${formatBytes(selectedFile.size)}`,
+        });
+        return;
+      }
+
+      setFile(selectedFile);
+      setVideoMeta(null);
+
+      // Crear preview URL
+      const previewUrl = URL.createObjectURL(selectedFile);
+      setFilePreview(previewUrl);
+
+      // Leer metadatos con ffmpeg.wasm (en background)
+      setReadingMeta(true);
+      try {
+        const meta = await getVideoMetadata(selectedFile);
+        if (meta) {
+          setVideoMeta({ duration: meta.duration, width: meta.width, height: meta.height });
+        }
+      } catch (err) {
+        console.warn("No se pudieron leer metadatos:", err);
+      } finally {
+        setReadingMeta(false);
+      }
+    },
+    []
+  );
+
+  const onDrop = useCallback(
+    (e: React.DragEvent) => {
+      e.preventDefault();
+      const droppedFile = e.dataTransfer.files?.[0];
+      if (droppedFile) handleFileSelect(droppedFile);
+    },
+    [handleFileSelect]
+  );
+
+  const onFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const selected = e.target.files?.[0];
+    if (selected) handleFileSelect(selected);
+  };
+
+  // ============ Manejo de URL ============
+
+  const platformInfo = url ? detectPlatform(url) : null;
+  const isYouTube = platformInfo?.platform === "youtube";
+
+  // ============ Crear proyecto ============
+
+  const handleAnalyze = async () => {
+    setUploading(true);
+    try {
+      if (tab === "upload" && file) {
+        // 1. Guardar el blob del vídeo en IndexedDB
+        const videoBlobId = `vid_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        await saveVideoBlob(videoBlobId, file);
+
+        // 2. Crear el proyecto en localStorage
+        const config: AnalysisConfig = {
+          contentType,
+          numClips,
+          minDuration,
+          maxDuration,
+          outputFormat: "9:16",
+          prioritize: [],
+          autoSubtitles,
+          subtitleStyle,
+          language,
+          quality,
+        };
+
+        const project = createLocalProject({
+          title: file.name.replace(/\.[^.]+$/, ""),
+          sourceType: "upload",
+          videoBlobId,
+          platform: "local",
+          thumbnailUrl: filePreview,
+          duration: videoMeta?.duration ?? 0,
+          resolution: videoMeta ? `${videoMeta.width}x${videoMeta.height}` : null,
+          width: videoMeta?.width ?? null,
+          height: videoMeta?.height ?? null,
+          fileSize: file.size,
+          status: "queued",
+          progress: 0,
+          currentStage: "importing",
+          analysisConfig: JSON.stringify(config),
+          contentType,
+          language,
+        });
+
+        upsertProject(project);
+        toast.success("Vídeo importado", {
+          description: "Iniciando análisis con IA…",
+        });
+
+        // Navegar a la vista de procesamiento
+        navigate("processing", { projectId: project.id });
+      } else if (tab === "url" && url && platformInfo?.valid) {
+        // Para URLs: no podemos descargar en el navegador (CORS/ToS).
+        // Informamos al usuario de que debe subir el archivo.
+        toast.info("Importación desde URL", {
+          description:
+            "Para procesar el vídeo, descárgalo y súbelo como archivo. La URL se guardará como referencia.",
+          duration: 6000,
+        });
+        // Crear proyecto en modo "borrador" con la URL
+        const config: AnalysisConfig = {
+          contentType,
+          numClips,
+          minDuration,
+          maxDuration,
+          outputFormat: "9:16",
+          prioritize: [],
+          autoSubtitles,
+          subtitleStyle,
+          language,
+          quality,
+        };
+        const project = createLocalProject({
+          title: `URL: ${url.slice(0, 60)}`,
+          sourceType: "url",
+          sourceUrl: url,
+          videoBlobId: null,
+          platform: platformInfo.platform as Platform,
+          status: "draft",
+          analysisConfig: JSON.stringify(config),
+          contentType,
+          language,
+        });
+        upsertProject(project);
+        toast.warning("Proyecto creado en borrador", {
+          description: "Sube el archivo de vídeo para procesarlo.",
+        });
+        navigate("processing", { projectId: project.id });
+      } else {
+        toast.error("Faltan datos", {
+          description: tab === "upload" ? "Selecciona un archivo de vídeo." : "Introduce una URL válida.",
+        });
+      }
     } catch (err) {
-      clearInterval(interval);
-      setUploadProgress(0);
-      setUploadFile(null);
-      toast.error("Error al subir el archivo", {
-        description: err instanceof Error ? err.message : "Error desconocido.",
+      console.error("handleAnalyze error:", err);
+      toast.error("Error al iniciar el análisis", {
+        description: err instanceof Error ? err.message : "Error desconocido",
       });
     } finally {
       setUploading(false);
     }
   };
 
-  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (file) processFile(file);
-  };
-
-  const handleClearUpload = () => {
-    setSourceFile(null);
-    setOriginalName(null);
-    setUploadFile(null);
-    setUploadProgress(0);
-  };
-
-  const handleMinDurationChange = (value: string) => {
-    const v = Number(value);
-    setMinDuration(v);
-    if (v > maxDuration) {
-      toast.warning("Duración no coherente", {
-        description: "La duración mínima no puede ser mayor que la máxima.",
-      });
-    }
-  };
-
-  const handleMaxDurationChange = (value: string) => {
-    const v = Number(value);
-    setMaxDuration(v);
-    if (v < minDuration) {
-      toast.warning("Duración no coherente", {
-        description: "La duración máxima no puede ser menor que la mínima.",
-      });
-    }
-  };
-
-  const handleSubmit = async () => {
-    const hasUrl = Boolean(url && urlPlatform?.valid);
-    if (!sourceFile && !hasUrl) {
-      toast.error("Falta el vídeo", {
-        description:
-          "Importa un vídeo por URL o sube un archivo para continuar.",
-      });
-      return;
-    }
-    if (!title.trim()) {
-      toast.error("Falta el título", {
-        description: "Introduce un título para el proyecto.",
-      });
-      return;
-    }
-    if (maxDuration < minDuration) {
-      toast.error("Duración no válida", {
-        description:
-          "La duración máxima debe ser mayor o igual que la mínima.",
-      });
-      return;
-    }
-
-    const body = {
-      title: title.trim(),
-      sourceType: sourceFile ? ("upload" as const) : ("url" as const),
-      sourceUrl: sourceFile ? null : url,
-      sourceFile,
-      thumbnailUrl: uploadMeta.thumbnail ?? null,
-      duration: uploadMeta.duration ?? 0,
-      resolution: uploadMeta.resolution ?? null,
-      contentType,
-      analysisConfig: {
-        contentType,
-        numClips,
-        minDuration,
-        maxDuration,
-        outputFormat,
-        autoSubtitles,
-        language,
-      },
-    };
-
-    setSubmitting(true);
-    try {
-      // Detectar si es YouTube para extraer el ID
-      const ytMatch = url ? url.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/|youtube\.com\/shorts\/)([a-zA-Z0-9_-]{11})/) : null;
-      const ytId = ytMatch ? ytMatch[1] : null;
-
-      // Construir el análisis config con youtubeId si aplica
-      const analysisConfigWithYt = {
-        contentType,
-        numClips,
-        minDuration,
-        maxDuration,
-        outputFormat,
-        autoSubtitles,
-        language,
-        ...(ytId ? { youtubeId: ytId } : {}),
-      };
-
-      // CREAR DIRECTAMENTE EN LOCALSTORAGE (funciona en Vercel sin DB)
-      const project = createLocalProject({
-        title: title.trim(),
-        sourceType: sourceFile ? "upload" : "url",
-        sourceUrl: sourceFile ? null : url,
-        sourceFile: sourceFile ?? null,
-        thumbnailUrl: ytId
-          ? `https://img.youtube.com/vi/${ytId}/maxresdefault.jpg`
-          : uploadMeta.thumbnail ?? null,
-        duration: uploadMeta.duration ?? (ytId ? 600 : 0),
-        resolution: uploadMeta.resolution ?? null,
-        platform: ytId ? "youtube" : "local",
-        contentType,
-        analysisConfig: JSON.stringify(analysisConfigWithYt),
-        status: "queued",
-        progress: 0,
-        currentStage: "downloading",
-      });
-
-      upsertProject(project);
-      navigate("processing", { projectId: project.id });
-      toast.success("Proyecto creado", {
-        description: "Iniciando análisis del vídeo...",
-      });
-    } catch (err) {
-      console.error("Error al crear proyecto:", err);
-      toast.error("Error al crear el proyecto", {
-        description: err instanceof Error ? err.message : "Error desconocido.",
-      });
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  // Valores derivados para el resumen.
-  const hasSource = Boolean(sourceFile) || Boolean(url && urlPlatform?.valid);
-  const contentTypeLabel =
-    CONTENT_TYPES.find((c) => c.value === contentType)?.label ?? "General";
-  const formatLabel =
-    OUTPUT_FORMATS.find((f) => f.value === outputFormat)?.label ?? "9:16";
-  const languageLabel =
-    LANGUAGES.find((l) => l.value === language)?.label ?? "Español";
-  const sourceLabel = sourceFile
-    ? "Archivo subido"
-    : url && urlPlatform?.valid
-      ? `URL · ${PLATFORM_LABEL[urlPlatform.platform] ?? "vídeo"}`
-      : "Sin origen";
-  const SourceIcon = sourceFile
-    ? UploadCloud
-    : url && urlPlatform?.valid
-      ? LinkIcon
-      : FileVideo;
-  const sourceDetail = sourceFile
-    ? originalName ?? "Archivo subido"
-    : url
-      ? url
-      : "Importa un vídeo para empezar";
-  const FormatIcon =
-    OUTPUT_FORMATS.find((f) => f.value === outputFormat)?.icon ?? Smartphone;
+  const canAnalyze =
+    (tab === "upload" && Boolean(file)) ||
+    (tab === "url" && Boolean(url) && Boolean(platformInfo?.valid));
 
   return (
     <div className="space-y-6">
-      {/* Encabezado */}
-      <header className="space-y-2">
-        <div className="inline-flex items-center gap-2 rounded-full border border-violet-500/30 bg-violet-500/10 px-3 py-1 text-xs font-medium text-violet-300">
-          <Sparkles className="h-3.5 w-3.5" />
-          <span>NUEVO PROYECTO</span>
+      {/* Header */}
+      <div className="flex flex-col gap-2">
+        <div className="flex items-center gap-2">
+          <Wand2 className="h-5 w-5 text-violet-400" />
+          <h2 className="text-xl font-bold tracking-tight text-foreground">
+            Nuevo análisis de vídeo
+          </h2>
         </div>
-        <h1 className="text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
-          Crea un nuevo análisis
-        </h1>
-        <p className="max-w-2xl text-sm text-muted-foreground">
-          Importa un vídeo desde una URL o súbelo desde tu equipo, configura los
-          parámetros del análisis y deja que ViralCut AI detecte los mejores
-          momentos.
+        <p className="text-sm text-muted-foreground">
+          Importa un vídeo largo, retransmisión o grabación. La IA detectará los mejores
+          momentos y generará clips verticales 9:16 listos para redes sociales.
         </p>
-      </header>
+      </div>
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-5">
-        {/* ===== COLUMNA IZQUIERDA ===== */}
-        <div className="space-y-6 lg:col-span-3">
-          {/* Tarjeta de importación */}
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <UploadCloud className="h-5 w-5 text-violet-400" />
-                Importar vídeo
-              </CardTitle>
-              <CardDescription>
-                Pega un enlace de YouTube, Twitch o Kick, o sube un archivo
-                local.
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              <Tabs
-                value={activeTab}
-                onValueChange={(v) => setActiveTab(v as "url" | "upload")}
-              >
-                <TabsList>
-                  <TabsTrigger value="url" className="gap-1.5">
-                    <LinkIcon className="h-3.5 w-3.5" />
-                    URL
-                  </TabsTrigger>
-                  <TabsTrigger value="upload" className="gap-1.5">
-                    <Upload className="h-3.5 w-3.5" />
-                    Subir archivo
-                  </TabsTrigger>
-                </TabsList>
+      <div className="grid gap-6 lg:grid-cols-[1.4fr_1fr]">
+        {/* Columna izquierda: importación */}
+        <div className="space-y-4">
+          <Tabs value={tab} onValueChange={(v) => setTab(v as "upload" | "url")}>
+            <TabsList className="grid w-full grid-cols-2">
+              <TabsTrigger value="upload">
+                <Upload className="mr-2 h-4 w-4" />
+                Subir archivo
+              </TabsTrigger>
+              <TabsTrigger value="url">
+                <LinkIcon className="mr-2 h-4 w-4" />
+                Desde URL
+              </TabsTrigger>
+            </TabsList>
 
-                {/* ----- URL ----- */}
-                <TabsContent value="url" className="space-y-3 pt-1">
-                  <div className="space-y-1.5">
-                    <Label htmlFor="url-input">Enlace del vídeo</Label>
+            {/* Tab: subida de archivo */}
+            <TabsContent value="upload" className="mt-4">
+              <Card className="border-border bg-card/50">
+                <CardContent className="p-0">
+                  <div
+                    onDrop={onDrop}
+                    onDragOver={(e) => e.preventDefault()}
+                    onClick={() => fileInputRef.current?.click()}
+                    className={cn(
+                      "flex cursor-pointer flex-col items-center justify-center gap-3 rounded-xl border-2 border-dashed p-8 text-center transition-colors",
+                      file
+                        ? "border-violet-500/40 bg-violet-500/5"
+                        : "border-border hover:border-violet-500/40 hover:bg-violet-500/5"
+                    )}
+                  >
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept={ALLOWED_VIDEO_EXTENSIONS.join(",")}
+                      onChange={onFileChange}
+                      className="hidden"
+                    />
+                    {file ? (
+                      <>
+                        <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-violet-500/15 text-violet-400">
+                          <FileVideo className="h-7 w-7" />
+                        </div>
+                        <div className="space-y-1">
+                          <p className="font-medium text-foreground">{file.name}</p>
+                          <p className="text-xs text-muted-foreground">
+                            {formatBytes(file.size)}
+                            {videoMeta
+                              ? ` · ${formatDuration(videoMeta.duration)} · ${videoMeta.width}×${videoMeta.height}`
+                              : readingMeta
+                                ? " · leyendo metadatos…"
+                                : ""}
+                          </p>
+                        </div>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setFile(null);
+                            setFilePreview(null);
+                            setVideoMeta(null);
+                          }}
+                          className="text-muted-foreground"
+                        >
+                          Cambiar archivo
+                        </Button>
+                      </>
+                    ) : (
+                      <>
+                        <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-violet-500/15 text-violet-400">
+                          <UploadCloud className="h-7 w-7" />
+                        </div>
+                        <div className="space-y-1">
+                          <p className="font-medium text-foreground">
+                            Arrastra un vídeo o haz clic para seleccionar
+                          </p>
+                          <p className="text-xs text-muted-foreground">
+                            {ALLOWED_VIDEO_EXTENSIONS.join(" · ")} · hasta {formatBytes(MAX_UPLOAD_SIZE)}
+                          </p>
+                        </div>
+                      </>
+                    )}
+                  </div>
+
+                  {/* Preview del vídeo subido */}
+                  {filePreview && (
+                    <div className="mt-4 overflow-hidden rounded-lg border border-border bg-black">
+                      <video
+                        src={filePreview}
+                        controls
+                        className="aspect-video w-full"
+                        preload="metadata"
+                      />
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            </TabsContent>
+
+            {/* Tab: URL */}
+            <TabsContent value="url" className="mt-4">
+              <Card className="border-border bg-card/50">
+                <CardContent className="space-y-4 p-5">
+                  <div className="space-y-2">
+                    <Label htmlFor="video-url">URL del vídeo</Label>
                     <Input
-                      id="url-input"
+                      id="video-url"
                       type="url"
-                      inputMode="url"
-                      autoComplete="off"
-                      placeholder="https://youtube.com/watch?v=..."
+                      placeholder="https://youtube.com/watch?v=… o enlace .mp4 directo"
                       value={url}
                       onChange={(e) => setUrl(e.target.value)}
-                      aria-invalid={Boolean(
-                        url && urlPlatform && !urlPlatform.valid
-                      )}
                     />
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {PLATFORM_BADGES.map((p) => (
-                      <span
-                        key={p.key}
-                        className={cn(
-                          "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium",
-                          p.color
-                        )}
-                      >
-                        <p.icon className="h-3 w-3" />
-                        {p.label}
-                      </span>
-                    ))}
-                  </div>
-
-                  {urlPlatform && (
+                  {url && platformInfo && (
                     <div
-                      role={urlPlatform.valid ? "status" : "alert"}
                       className={cn(
-                        "flex items-center gap-2 rounded-md border px-3 py-2 text-xs",
-                        urlPlatform.valid
+                        "flex items-center gap-2 rounded-lg border p-3 text-xs",
+                        platformInfo.valid
                           ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-400"
                           : "border-amber-500/30 bg-amber-500/10 text-amber-400"
                       )}
                     >
-                      {urlPlatform.valid ? (
-                        <>
-                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                      {platformInfo.valid ? (
+                        <CheckCircle2 className="h-4 w-4 shrink-0" />
+                      ) : (
+                        <AlertTriangle className="h-4 w-4 shrink-0" />
+                      )}
+                      <div>
+                        {platformInfo.valid ? (
                           <span>
                             Plataforma detectada:{" "}
-                            {PLATFORM_LABEL[urlPlatform.platform] ??
-                              urlPlatform.platform}
+                            <span className="font-semibold">{platformInfo.platform}</span>
                           </span>
-                        </>
-                      ) : (
-                        <>
-                          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                          <span>{urlPlatform.reason ?? "URL no válida."}</span>
-                        </>
-                      )}
-                    </div>
-                  )}
-
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() =>
-                      toast.info("Próximamente", {
-                        description:
-                          "La obtención automática de metadatos estará disponible en la FASE 2.",
-                      })
-                    }
-                  >
-                    <Info className="h-3.5 w-3.5" />
-                    Obtener información
-                  </Button>
-                </TabsContent>
-
-                {/* ----- Upload ----- */}
-                <TabsContent value="upload" className="space-y-3 pt-1">
-                  <label
-                    htmlFor="file-input"
-                    onDragOver={(e) => e.preventDefault()}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      if (uploading) return;
-                      const file = e.dataTransfer.files?.[0];
-                      if (file) processFile(file);
-                    }}
-                    className={cn(
-                      "flex cursor-pointer flex-col items-center justify-center gap-3 rounded-xl border-2 border-dashed border-border bg-muted/20 px-6 py-10 text-center transition-colors hover:border-violet-500/40 hover:bg-violet-500/5",
-                      uploading && "pointer-events-none opacity-60"
-                    )}
-                  >
-                    <input
-                      id="file-input"
-                      type="file"
-                      accept={ALLOWED_VIDEO_EXTENSIONS.join(",")}
-                      onChange={handleFileSelect}
-                      className="sr-only"
-                      aria-label="Seleccionar archivo de vídeo"
-                    />
-                    <div className="flex h-12 w-12 items-center justify-center rounded-full bg-violet-500/10 text-violet-400">
-                      <UploadCloud className="h-6 w-6" />
-                    </div>
-                    <div className="space-y-1">
-                      <p className="text-sm font-medium text-foreground">
-                        Arrastra tu vídeo aquí o haz clic para seleccionar
-                      </p>
-                      <p className="text-[11px] text-muted-foreground">
-                        MP4, MOV, MKV, WebM · Máx 2 GB
-                      </p>
-                    </div>
-                  </label>
-
-                  {uploading && (
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between text-xs text-muted-foreground">
-                        <span className="truncate">
-                          Subiendo {uploadFile?.name}...
-                        </span>
-                        <span className="shrink-0 tabular-nums">
-                          {uploadProgress}%
-                        </span>
+                        ) : (
+                          <span>{platformInfo.reason}</span>
+                        )}
                       </div>
-                      <Progress value={uploadProgress} />
                     </div>
                   )}
 
-                  {sourceFile && originalName && !uploading && (
-                    <div className="flex items-center gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2">
-                      <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-xs font-medium text-foreground">
-                          {originalName}
-                        </p>
-                        <p className="text-[11px] text-muted-foreground">
-                          {uploadFile ? formatBytes(uploadFile.size) : ""}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={handleClearUpload}
-                        className="shrink-0 rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                        aria-label="Quitar archivo subido"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  )}
-                </TabsContent>
-              </Tabs>
-            </CardContent>
-          </Card>
+                  {/* Plataformas soportadas */}
+                  <div className="flex flex-wrap gap-2">
+                    <Badge variant="outline" className="gap-1.5">
+                      <Youtube className="h-3.5 w-3.5 text-red-500" /> YouTube
+                    </Badge>
+                    <Badge variant="outline" className="gap-1.5">
+                      <Twitch className="h-3.5 w-3.5 text-violet-500" /> Twitch
+                    </Badge>
+                    <Badge variant="outline" className="gap-1.5">
+                      <Gamepad2 className="h-3.5 w-3.5 text-emerald-500" /> Kick
+                    </Badge>
+                    <Badge variant="outline" className="gap-1.5">
+                      <Film className="h-3.5 w-3.5 text-sky-500" /> MP4/MOV/MKV
+                    </Badge>
+                  </div>
 
-          {/* Tarjeta de configuración */}
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <Wand2 className="h-5 w-5 text-violet-400" />
+                  <div className="flex items-start gap-2 rounded-lg border border-sky-500/30 bg-sky-500/5 p-3 text-xs text-sky-400">
+                    <Info className="h-4 w-4 shrink-0" />
+                    <p>
+                      <strong>Nota:</strong> Por restricciones de navegador (CORS) y términos
+                      de servicio, la descarga directa desde plataformas como YouTube no es
+                      posible en el navegador. Para procesar vídeos de estas plataformas,
+                      descárgalos primero (con herramientas oficiales o yt-dlp) y súbelos
+                      como archivo.
+                    </p>
+                  </div>
+                </CardContent>
+              </Card>
+            </TabsContent>
+          </Tabs>
+
+          {/* Aviso de derechos */}
+          <div className="flex items-start gap-2 rounded-lg border border-border bg-card/40 p-3 text-xs text-muted-foreground">
+            <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-400" />
+            <p>
+              Asegúrate de tener los derechos o autorización para usar el contenido.
+              ViralCut AI no se hace responsable del uso indebido de vídeos de terceros.
+            </p>
+          </div>
+        </div>
+
+        {/* Columna derecha: configuración */}
+        <div className="space-y-4">
+          <Card className="border-border bg-card/50">
+            <CardHeader className="pb-3">
+              <CardTitle className="flex items-center gap-2 text-base">
+                <Sparkles className="h-4 w-4 text-violet-400" />
                 Configuración del análisis
               </CardTitle>
-              <CardDescription>
-                Ajusta los parámetros para acotar la detección de momentos.
+              <CardDescription className="text-xs">
+                Define qué tipo de momentos buscar y cómo generar los clips
               </CardDescription>
             </CardHeader>
-            <CardContent className="space-y-6">
-              {/* Título */}
-              <div className="space-y-1.5">
-                <Label htmlFor="title-input">
-                  Título del proyecto <span className="text-destructive">*</span>
-                </Label>
-                <Input
-                  id="title-input"
-                  placeholder="Ej. Stream de Minecraft - partida épica"
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  required
-                />
-              </div>
-
-              <Separator />
-
+            <CardContent className="space-y-5">
               {/* Tipo de contenido */}
               <div className="space-y-2">
-                <Label className="flex items-center gap-2">
-                  <Film className="h-4 w-4 text-muted-foreground" />
+                <Label className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                   Tipo de contenido
                 </Label>
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                  {CONTENT_TYPES.map((ct) => {
-                    const selected = contentType === ct.value;
-                    return (
-                      <button
-                        key={ct.value}
-                        type="button"
-                        onClick={() => setContentType(ct.value)}
-                        aria-pressed={selected}
-                        className={cn(
-                          "flex flex-col items-start gap-1 rounded-lg border p-3 text-left transition-all",
-                          selected
-                            ? "border-violet-500/50 bg-violet-500/10 ring-1 ring-violet-500/30"
-                            : "border-border bg-card hover:border-violet-500/30 hover:bg-violet-500/5"
-                        )}
-                      >
-                        <span className="text-sm font-medium text-foreground">
-                          {ct.label}
-                        </span>
-                        <span className="line-clamp-1 text-[11px] text-muted-foreground">
-                          {ct.description}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
+                <Select value={contentType} onValueChange={(v) => setContentType(v as ContentType)}>
+                  <SelectTrigger className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {CONTENT_TYPES.map((ct) => (
+                      <SelectItem key={ct.value} value={ct.value}>
+                        <div className="flex flex-col">
+                          <span className="font-medium">{ct.label}</span>
+                          <span className="text-[10px] text-muted-foreground">{ct.description}</span>
+                        </div>
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
 
-              <Separator />
-
               {/* Número de clips */}
-              <div className="space-y-3">
+              <div className="space-y-2">
                 <div className="flex items-center justify-between">
-                  <Label className="flex items-center gap-2">
-                    <Scissors className="h-4 w-4 text-muted-foreground" />
-                    Número de clips a generar
+                  <Label className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                    <Scissors className="h-3.5 w-3.5" />
+                    Número de clips
                   </Label>
-                  <span className="rounded-md bg-violet-500/10 px-2 py-0.5 text-sm font-semibold tabular-nums text-violet-300">
-                    {numClips}
-                  </span>
+                  <Badge variant="secondary">{numClips}</Badge>
                 </div>
                 <Slider
                   value={[numClips]}
-                  onValueChange={(v) => setNumClips(v[0])}
-                  min={1}
-                  max={30}
+                  min={3}
+                  max={8}
                   step={1}
-                  aria-label="Número de clips a generar"
+                  onValueChange={(v) => setNumClips(v[0])}
                 />
-                <div className="flex justify-between text-[11px] text-muted-foreground">
-                  <span>1</span>
-                  <span>30</span>
+                <div className="flex justify-between text-[10px] text-muted-foreground">
+                  <span>3</span>
+                  <span>8</span>
                 </div>
               </div>
 
-              <Separator />
-
-              {/* Duración de los clips */}
-              <div className="space-y-3">
-                <Label className="flex items-center gap-2">
-                  <Clock className="h-4 w-4 text-muted-foreground" />
-                  Duración de los clips
+              {/* Duración */}
+              <div className="space-y-2">
+                <Label className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  <Clock className="h-3.5 w-3.5" />
+                  Duración objetivo
                 </Label>
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="space-y-1.5">
-                    <span className="text-[11px] text-muted-foreground">
-                      Duración mínima
-                    </span>
-                    <Select
-                      value={String(minDuration)}
-                      onValueChange={handleMinDurationChange}
-                    >
-                      <SelectTrigger
-                        className="w-full"
-                        aria-label="Duración mínima"
-                      >
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="space-y-1">
+                    <span className="text-[10px] text-muted-foreground">Mín (s)</span>
+                    <Select value={String(minDuration)} onValueChange={(v) => setMinDuration(Number(v))}>
+                      <SelectTrigger className="w-full">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
                         {RECOMMENDED_DURATIONS.map((d) => (
                           <SelectItem key={d} value={String(d)}>
-                            {d} s
+                            {d}s
                           </SelectItem>
                         ))}
                       </SelectContent>
                     </Select>
                   </div>
-                  <div className="space-y-1.5">
-                    <span className="text-[11px] text-muted-foreground">
-                      Duración máxima
-                    </span>
-                    <Select
-                      value={String(maxDuration)}
-                      onValueChange={handleMaxDurationChange}
-                    >
-                      <SelectTrigger
-                        className="w-full"
-                        aria-label="Duración máxima"
-                      >
+                  <div className="space-y-1">
+                    <span className="text-[10px] text-muted-foreground">Máx (s)</span>
+                    <Select value={String(maxDuration)} onValueChange={(v) => setMaxDuration(Number(v))}>
+                      <SelectTrigger className="w-full">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        {RECOMMENDED_DURATIONS.map((d) => (
+                        {RECOMMENDED_DURATIONS.filter((d) => d >= minDuration).map((d) => (
                           <SelectItem key={d} value={String(d)}>
-                            {d} s
+                            {d}s
                           </SelectItem>
                         ))}
                       </SelectContent>
@@ -806,223 +559,111 @@ export function NewProjectView() {
                 </div>
               </div>
 
-              <Separator />
-
-              {/* Formato de salida */}
-              <div className="space-y-3">
-                <Label className="flex items-center gap-2">
-                  <Smartphone className="h-4 w-4 text-muted-foreground" />
-                  Formato de salida
+              {/* Formato vertical */}
+              <div className="space-y-2">
+                <Label className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  <Smartphone className="h-3.5 w-3.5" />
+                  Formato y calidad
                 </Label>
-                <RadioGroup
-                  value={outputFormat}
-                  onValueChange={(v) => setOutputFormat(v as OutputFormat)}
-                  className="grid gap-2 sm:grid-cols-3"
-                >
-                  {OUTPUT_FORMATS.map((fmt) => {
-                    const selected = outputFormat === fmt.value;
-                    return (
-                      <Label
-                        key={fmt.value}
-                        htmlFor={`fmt-${fmt.value}`}
-                        className={cn(
-                          "flex cursor-pointer items-start gap-3 rounded-lg border p-3 transition-all",
-                          selected
-                            ? "border-violet-500/50 bg-violet-500/10 ring-1 ring-violet-500/30"
-                            : "border-border hover:border-violet-500/30 hover:bg-violet-500/5"
-                        )}
-                      >
-                        <RadioGroupItem
-                          id={`fmt-${fmt.value}`}
-                          value={fmt.value}
-                          className="mt-0.5"
-                        />
-                        <div className="space-y-0.5">
-                          <div className="flex items-center gap-1.5">
-                            <fmt.icon className="h-3.5 w-3.5 text-muted-foreground" />
-                            <span className="text-sm font-medium text-foreground">
-                              {fmt.label}
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-muted-foreground">
-                            {fmt.desc}
-                          </p>
-                        </div>
-                      </Label>
-                    );
-                  })}
-                </RadioGroup>
-              </div>
-
-              <Separator />
-
-              {/* Subtítulos + idioma */}
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div className="space-y-2">
-                  <Label className="flex items-center gap-2">
-                    <Subtitles className="h-4 w-4 text-muted-foreground" />
-                    Subtítulos automáticos
-                  </Label>
-                  <div className="flex items-start gap-3 rounded-lg border border-border bg-card p-3">
-                    <Switch
-                      id="subtitles-switch"
-                      checked={autoSubtitles}
-                      onCheckedChange={setAutoSubtitles}
-                      className="mt-0.5"
-                    />
-                    <div className="space-y-0.5">
-                      <Label
-                        htmlFor="subtitles-switch"
-                        className="cursor-pointer text-sm font-medium"
-                      >
-                        {autoSubtitles ? "Activados" : "Desactivados"}
-                      </Label>
-                      <p className="text-[11px] text-muted-foreground">
-                        Transcribir con Whisper y generar subtítulos sincronizados.
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="space-y-2">
-                  <Label className="flex items-center gap-2">
-                    <Languages className="h-4 w-4 text-muted-foreground" />
-                    Idioma del audio
-                  </Label>
-                  <Select value={language} onValueChange={setLanguage}>
-                    <SelectTrigger
-                      className="w-full"
-                      aria-label="Idioma del audio"
-                    >
+                <div className="flex gap-2">
+                  <Badge variant="secondary" className="gap-1.5">
+                    <Smartphone className="h-3 w-3" /> 9:16 vertical
+                  </Badge>
+                  <Select value={quality} onValueChange={(v) => setQuality(v as "720p" | "1080p")}>
+                    <SelectTrigger className="h-7 w-28 text-xs">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      {LANGUAGES.map((l) => (
-                        <SelectItem key={l.value} value={l.value}>
-                          {l.label}
-                        </SelectItem>
-                      ))}
+                      <SelectItem value="1080p">1080×1920</SelectItem>
+                      <SelectItem value="720p">720×1280</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
               </div>
+
+              <Separator />
+
+              {/* Subtítulos */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <Label className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                    <Subtitles className="h-3.5 w-3.5" />
+                    Subtítulos automáticos
+                  </Label>
+                  <Switch checked={autoSubtitles} onCheckedChange={setAutoSubtitles} />
+                </div>
+                {autoSubtitles && (
+                  <Select value={subtitleStyle} onValueChange={setSubtitleStyle} disabled={!autoSubtitles}>
+                    <SelectTrigger className="w-full">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {SUBTITLE_STYLES.map((s) => (
+                        <SelectItem key={s.id} value={s.id}>
+                          {s.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+              </div>
+
+              {/* Idioma */}
+              <div className="space-y-2">
+                <Label className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  <Languages className="h-3.5 w-3.5" />
+                  Idioma del audio
+                </Label>
+                <RadioGroup
+                  value={language}
+                  onValueChange={setLanguage}
+                  className="grid grid-cols-3 gap-2"
+                >
+                  <Label className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-border p-2 text-xs has-[:checked]:border-violet-500 has-[:checked]:bg-violet-500/10">
+                    <RadioGroupItem value="es" className="h-3 w-3" />
+                    Español
+                  </Label>
+                  <Label className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-border p-2 text-xs has-[:checked]:border-violet-500 has-[:checked]:bg-violet-500/10">
+                    <RadioGroupItem value="en" className="h-3 w-3" />
+                    Inglés
+                  </Label>
+                  <Label className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-border p-2 text-xs has-[:checked]:border-violet-500 has-[:checked]:bg-violet-500/10">
+                    <RadioGroupItem value="auto" className="h-3 w-3" />
+                    Auto
+                  </Label>
+                </RadioGroup>
+              </div>
             </CardContent>
           </Card>
-        </div>
 
-        {/* ===== COLUMNA DERECHA ===== */}
-        <div className="lg:col-span-2">
-          <div className="space-y-4 lg:sticky lg:top-20">
-            {/* Resumen del proyecto */}
-            <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2">
-                  <Sparkles className="h-5 w-5 text-violet-400" />
-                  Resumen del proyecto
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <ul className="space-y-2.5 text-sm">
-                  <SummaryRow
-                    icon={SourceIcon}
-                    label="Origen"
-                    value={sourceLabel}
-                  />
-                  <SummaryRow
-                    icon={FileVideo}
-                    label="Referencia"
-                    value={sourceDetail}
-                    truncate
-                  />
-                  <SummaryRow
-                    icon={Film}
-                    label="Contenido"
-                    value={contentTypeLabel}
-                  />
-                  <SummaryRow
-                    icon={Scissors}
-                    label="Clips"
-                    value={`${numClips}`}
-                  />
-                  <SummaryRow
-                    icon={Clock}
-                    label="Duración"
-                    value={`${minDuration}–${maxDuration} s`}
-                  />
-                  <SummaryRow
-                    icon={FormatIcon}
-                    label="Formato"
-                    value={formatLabel}
-                  />
-                  <SummaryRow
-                    icon={Subtitles}
-                    label="Subtítulos"
-                    value={autoSubtitles ? "Activados" : "Desactivados"}
-                  />
-                  <SummaryRow
-                    icon={Languages}
-                    label="Idioma"
-                    value={languageLabel}
-                  />
-                </ul>
-
-                <Separator />
-
-                <Button
-                  type="button"
-                  size="lg"
-                  disabled={submitting || !hasSource || !title.trim()}
-                  onClick={handleSubmit}
-                  className="w-full gap-2 bg-gradient-to-r from-violet-600 to-violet-500 text-white shadow-lg shadow-violet-600/20 hover:from-violet-500 hover:to-violet-400"
-                >
-                  {submitting ? (
-                    <>
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                      Creando proyecto...
-                    </>
-                  ) : (
-                    <>
-                      <Sparkles className="h-4 w-4" />
-                      Analizar vídeo
-                    </>
-                  )}
-                </Button>
-
-                {!hasSource && (
-                  <p className="text-center text-[11px] text-muted-foreground">
-                    Importa un vídeo para activar el análisis.
-                  </p>
-                )}
-              </CardContent>
-            </Card>
-
-            {/* Nota de privacidad */}
-            <Card className="border-emerald-500/20 bg-emerald-500/5">
-              <CardContent className="flex items-start gap-3">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-400">
-                  <ShieldCheck className="h-5 w-5" />
-                </div>
-                <div className="space-y-1">
-                  <p className="text-sm font-medium text-foreground">
-                    Procesamiento local
-                  </p>
-                  <p className="text-[11px] leading-relaxed text-muted-foreground">
-                    Tus vídeos se procesan localmente en tu equipo. No se suben a
-                    servidores externos.
-                  </p>
-                </div>
-              </CardContent>
-            </Card>
-
-            {/* Nota legal */}
-            <p className="px-1 text-[11px] leading-relaxed text-muted-foreground">
-              Solo analiza contenido del que tengas derechos o autorización.
+          {/* Botón ANALIZAR */}
+          <Button
+            onClick={handleAnalyze}
+            disabled={!canAnalyze || uploading}
+            className={cn(
+              "w-full bg-gradient-to-r from-violet-600 to-blue-600 text-white shadow-lg shadow-violet-900/30",
+              "h-12 text-base font-semibold transition-all hover:brightness-110 active:scale-[0.98]"
+            )}
+          >
+            {uploading ? (
+              <>
+                <Loader2 className="mr-2 h-5 w-5 animate-spin" />
+                Preparando…
+              </>
+            ) : (
+              <>
+                <Sparkles className="mr-2 h-5 w-5" />
+                Analizar vídeo
+              </>
+            )}
+          </Button>
+          {!canAnalyze && (
+            <p className="text-center text-xs text-muted-foreground">
+              {tab === "upload" ? "Sube un archivo para empezar" : "Introduce una URL válida"}
             </p>
-          </div>
+          )}
         </div>
       </div>
     </div>
   );
 }
-
-export default NewProjectView;

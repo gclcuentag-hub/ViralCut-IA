@@ -209,42 +209,101 @@ export function NewProjectView() {
         // Navegar a la vista de procesamiento
         navigate("processing", { projectId: project.id });
       } else if (tab === "url" && url && platformInfo?.valid) {
-        // Para URLs: no podemos descargar en el navegador (CORS/ToS).
-        // Informamos al usuario de que debe subir el archivo.
-        toast.info("Importación desde URL", {
-          description:
-            "Para procesar el vídeo, descárgalo y súbelo como archivo. La URL se guardará como referencia.",
-          duration: 6000,
+        // === DESCARGA AUTOMÁTICA DESDE URL ===
+        // El servidor resuelve YouTube/Twitch/Kick/enlaces directos y devuelve un stream.
+        // El cliente descarga el stream y lo guarda en IndexedDB.
+        const videoBlobId = `vid_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        const downloadProgress = { ratio: 0, message: "" };
+        let downloadToastId: string | number | undefined;
+
+        // Toast persistente para mostrar el progreso de descarga
+        downloadToastId = toast.loading("Descargando vídeo…", {
+          description: "Obteniendo información…",
         });
-        // Crear proyecto en modo "borrador" con la URL
-        const config: AnalysisConfig = {
-          contentType,
-          numClips,
-          minDuration,
-          maxDuration,
-          outputFormat: "9:16",
-          prioritize: [],
-          autoSubtitles,
-          subtitleStyle,
-          language,
-          quality,
-        };
-        const project = createLocalProject({
-          title: `URL: ${url.slice(0, 60)}`,
-          sourceType: "url",
-          sourceUrl: url,
-          videoBlobId: null,
-          platform: platformInfo.platform as Platform,
-          status: "draft",
-          analysisConfig: JSON.stringify(config),
-          contentType,
-          language,
-        });
-        upsertProject(project);
-        toast.warning("Proyecto creado en borrador", {
-          description: "Sube el archivo de vídeo para procesarlo.",
-        });
-        navigate("processing", { projectId: project.id });
+
+        try {
+          const { downloadAndSaveVideo } = await import("@/lib/downloader");
+          const result = await downloadAndSaveVideo(url, videoBlobId, {
+            quality: 720,
+            onProgress: (p) => {
+              downloadProgress.ratio = p.ratio;
+              downloadProgress.message = p.message;
+              if (p.stage === "info") {
+                toast.loading("Descargando vídeo…", {
+                  id: downloadToastId,
+                  description: p.message,
+                });
+              } else if (p.stage === "downloading") {
+                const pct = Math.round(p.ratio * 100);
+                toast.loading(`Descargando vídeo… ${pct}%`, {
+                  id: downloadToastId,
+                  description: p.message,
+                });
+              }
+            },
+          });
+
+          if (!result || !result.blob) {
+            toast.error("No se pudo descargar el vídeo", {
+              id: downloadToastId,
+              description: "El servidor no devolvió un stream válido.",
+            });
+            setUploading(false);
+            return;
+          }
+
+          // Crear el proyecto con el vídeo ya descargado
+          const config: AnalysisConfig = {
+            contentType,
+            numClips,
+            minDuration,
+            maxDuration,
+            outputFormat: "9:16",
+            prioritize: [],
+            autoSubtitles,
+            subtitleStyle,
+            language,
+            quality,
+          };
+
+          const project = createLocalProject({
+            title: result.title || url.slice(0, 60),
+            sourceType: "url",
+            sourceUrl: url,
+            videoBlobId,
+            platform: platformInfo.platform as Platform,
+            thumbnailUrl: result.thumbnail,
+            duration: result.duration || 0,
+            resolution: result.width && result.height ? `${result.width}x${result.height}` : null,
+            width: result.width ?? null,
+            height: result.height ?? null,
+            fileSize: result.blob.size,
+            status: "queued",
+            progress: 0,
+            currentStage: "importing",
+            analysisConfig: JSON.stringify(config),
+            contentType,
+            language,
+          });
+
+          upsertProject(project);
+          toast.success("Vídeo descargado", {
+            id: downloadToastId,
+            description: "Iniciando análisis con IA…",
+          });
+
+          navigate("processing", { projectId: project.id });
+        } catch (err) {
+          console.error("Error descargando:", err);
+          const msg = err instanceof Error ? err.message : "Error desconocido";
+          toast.error("Error al descargar el vídeo", {
+            id: downloadToastId,
+            description: msg + " — Si es de YouTube, prueba con un enlace directo a MP4 o sube el archivo manualmente.",
+            duration: 8000,
+          });
+          setUploading(false);
+          return;
+        }
       } else {
         toast.error("Faltan datos", {
           description: tab === "upload" ? "Selecciona un archivo de vídeo." : "Introduce una URL válida.",
@@ -437,14 +496,13 @@ export function NewProjectView() {
                     </Badge>
                   </div>
 
-                  <div className="flex items-start gap-2 rounded-lg border border-sky-500/30 bg-sky-500/5 p-3 text-xs text-sky-400">
-                    <Info className="h-4 w-4 shrink-0" />
+                  <div className="flex items-start gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3 text-xs text-emerald-400">
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
                     <p>
-                      <strong>Nota:</strong> Por restricciones de navegador (CORS) y términos
-                      de servicio, la descarga directa desde plataformas como YouTube no es
-                      posible en el navegador. Para procesar vídeos de estas plataformas,
-                      descárgalos primero (con herramientas oficiales o yt-dlp) y súbelos
-                      como archivo.
+                      <strong>Descarga automática:</strong> Pega una URL de YouTube, Twitch,
+                      Kick o un enlace directo a MP4 y pulsa &quot;Analizar vídeo&quot;. El sistema
+                      descargará el vídeo automáticamente y empezará el análisis. Para vídeos
+                      muy largos (más de 10 min) puede tardar 1-2 minutos en descargarse.
                     </p>
                   </div>
                 </CardContent>

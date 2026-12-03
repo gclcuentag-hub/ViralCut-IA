@@ -66,53 +66,44 @@ export interface VideoMetadata {
   codec: string | null;
 }
 
-/** Obtiene metadatos del vídeo sin transcodificar. Usa ffprobe embebido en ffmpeg. */
+/** Obtiene metadatos del vídeo de forma fiable usando un elemento <video> del navegador.
+ *  Esto evita parsear la salida de ffmpeg (que es frágil) y es instantáneo. */
 export async function getVideoMetadata(blob: Blob): Promise<VideoMetadata> {
-  const ff = await loadFFmpeg();
-  const inputName = "meta_input." + (blob.type.split("/")[1] || "mp4");
-  await ff.writeFile(inputName, await fetchFile(blob));
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(blob);
+    const video = document.createElement("video");
+    video.preload = "metadata";
+    video.muted = true;
+    video.src = url;
 
-  try {
-    // Ejecutar ffprobe-like con show_entries (ff salida parseable)
-    let stdout = "";
-    const logHandler = (e: { message: string }) => {
-      stdout += e.message + "\n";
+    const cleanup = () => {
+      URL.revokeObjectURL(url);
+      video.removeAttribute("src");
+      video.load();
     };
-    ff.on("log", logHandler);
-    await ff.exec([
-      "-i", inputName,
-      "-f", "null",
-      "-",
-    ]);
-    ff.off("log", logHandler);
 
-    // Parsear duration, width, height de la salida de ffmpeg
-    let duration = 0;
-    let width = 0;
-    let height = 0;
-    let codec: string | null = null;
+    const onLoaded = () => {
+      const meta: VideoMetadata = {
+        duration: video.duration || 0,
+        width: video.videoWidth || 0,
+        height: video.videoHeight || 0,
+        codec: null,
+      };
+      cleanup();
+      resolve(meta);
+    };
+    const onError = () => {
+      cleanup();
+      resolve({ duration: 0, width: 0, height: 0, codec: null });
+    };
 
-    const durMatch = stdout.match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/);
-    if (durMatch) {
-      duration =
-        parseInt(durMatch[1]) * 3600 + parseInt(durMatch[2]) * 60 + parseFloat(durMatch[3]);
-    }
-
-    const vidMatch = stdout.match(/Stream.*Video:\s*([^,]+),\s*(\d+)x(\d+)/);
-    if (vidMatch) {
-      codec = vidMatch[1].trim();
-      width = parseInt(vidMatch[2]);
-      height = parseInt(vidMatch[3]);
-    }
-
-    return { duration, width, height, codec };
-  } finally {
-    try {
-      await ff.deleteFile(inputName);
-    } catch {
-      // no fatal
-    }
-  }
+    video.onloadedmetadata = onLoaded;
+    video.onerror = onError;
+    // Timeout de seguridad
+    setTimeout(() => {
+      if (video.readyState === 0) onError();
+    }, 5000);
+  });
 }
 
 // ============ EXTRACCIÓN DE AUDIO ============
@@ -262,8 +253,8 @@ export async function cutClipVertical(
   const {
     start,
     end,
-    width = 1080,
-    height = 1920,
+    width = 720,
+    height = 1280,
     cropMode = "blur",
     onProgress,
   } = opts;
@@ -282,14 +273,13 @@ export async function cutClipVertical(
     // Escalar manteniendo proporción y recortar al centro
     vf = `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height}`;
   } else {
-    // "blur": rellenar 9:16 con fondo difuminado + vídeo centrado escalado por alto
-    // Escala el vídeo al alto del target (1920), manteniendo ratio
-    // El fondo se hace con el mismo vídeo escalado al ancho (1080) y con blur
+    // "blur": rellenar 9:16 con fondo difuminado + vídeo centrado escalado por alto.
+    // Usamos boxblur (más ligero que gblur, evita "memory access out of bounds" en wasm).
     const fw = width;
     const fh = height;
     vf =
       `[0:v]split=2[bg][fg];` +
-      `[bg]scale=${fw}:${fh}:force_original_aspect_ratio=increase,crop=${fw}:${fh},gblur=sigma=20[bgblur];` +
+      `[bg]scale=${fw}:${fh}:force_original_aspect_ratio=increase,crop=${fw}:${fh},boxblur=20:1[bgblur];` +
       `[fg]scale=${fh}:-2[fgscaled];` +
       `[bgblur][fgscaled]overlay=(W-w)/2:(H-h)/2,setsar=1`;
   }
@@ -303,8 +293,8 @@ export async function cutClipVertical(
       "-t", String(duration),
       "-vf", vf,
       "-c:v", "libx264",
-      "-preset", "veryfast",
-      "-crf", "23",
+      "-preset", "ultrafast",
+      "-crf", "26",
       "-c:a", "aac",
       "-b:a", "128k",
       "-ar", "44100",
@@ -421,41 +411,65 @@ export async function burnSubtitles(
 
 // ============ MINIATURA ============
 
-/** Genera una miniatura JPG de un clip en un instante dado.
+/** Genera una miniatura JPG de un vídeo en un instante dado.
+ *  Usa un elemento <video> + canvas (más fiable que ffmpeg.wasm en el navegador).
  *  Devuelve un blob JPEG. */
 export async function generateThumbnail(
   videoBlob: Blob,
   timeOffset: number,
   width = 640
 ): Promise<Blob | null> {
-  const ff = await loadFFmpeg();
-  const inputName = "thumb_input." + (videoBlob.type.split("/")[1] || "mp4");
-  const outputName = "thumb_out.jpg";
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(videoBlob);
+    const video = document.createElement("video");
+    video.preload = "metadata";
+    video.muted = true;
+    video.src = url;
+    video.crossOrigin = "anonymous";
 
-  try {
-    await ff.writeFile(inputName, await fetchFile(videoBlob));
-    await ff.exec([
-      "-y",
-      "-ss", String(Math.max(0, timeOffset)),
-      "-i", inputName,
-      "-frames:v", "1",
-      "-vf", `scale=${width}:-2`,
-      "-q:v", "3",
-      outputName,
-    ]);
-    const data = await ff.readFile(outputName);
-    return new Blob([toArrayBuffer(data)], { type: "image/jpeg" });
-  } catch (err) {
-    console.error("generateThumbnail error:", err);
-    return null;
-  } finally {
-    try {
-      await ff.deleteFile(inputName);
-      await ff.deleteFile(outputName);
-    } catch {
-      // no fatal
-    }
-  }
+    let resolved = false;
+    const cleanup = () => {
+      URL.revokeObjectURL(url);
+      video.removeAttribute("src");
+      video.load();
+    };
+    const finish = (blob: Blob | null) => {
+      if (resolved) return;
+      resolved = true;
+      cleanup();
+      resolve(blob);
+    };
+
+    // Cuando los metadatos cargan, buscar el tiempo del frame
+    video.onloadedmetadata = () => {
+      const t = Math.min(Math.max(0.1, timeOffset), Math.max(0.1, video.duration - 0.1));
+      video.currentTime = t;
+    };
+
+    // Cuando el frame está listo, dibujar en canvas
+    video.onseeked = () => {
+      try {
+        const canvas = document.createElement("canvas");
+        const ratio = video.videoHeight / video.videoWidth || 16 / 9;
+        canvas.width = width;
+        canvas.height = Math.round(width * ratio);
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          finish(null);
+          return;
+        }
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        canvas.toBlob((blob) => finish(blob), "image/jpeg", 0.85);
+      } catch (err) {
+        console.warn("generateThumbnail canvas error:", err);
+        finish(null);
+      }
+    };
+
+    video.onerror = () => finish(null);
+    // Timeout de seguridad (5s)
+    setTimeout(() => finish(null), 5000);
+  });
 }
 
 // ============ PIPELINE COMPLETO DE CLIP ============
@@ -466,7 +480,8 @@ export interface RenderClipResult {
 }
 
 /** Pipeline completo: recorta + convierte 9:16 + quema subtítulos + genera miniatura.
- *  Devuelve el blob del clip final + la miniatura. */
+ *  Devuelve el blob del clip final + la miniatura.
+ *  Es resiliente: si la miniatura o los subtítulos fallan, devuelve el clip recortado igual. */
 export async function renderFullClip(
   sourceBlob: Blob,
   opts: {
@@ -475,37 +490,56 @@ export async function renderFullClip(
     srtContent?: string | null;
     subtitleStyle?: BurnSubtitlesOptions["style"];
     cropMode?: "center" | "blur";
+    width?: number;
+    height?: number;
     onProgress?: (stage: string, ratio: number) => void;
   }
 ): Promise<RenderClipResult | null> {
-  const { start, end, srtContent, subtitleStyle, cropMode = "blur", onProgress } = opts;
+  const { start, end, srtContent, subtitleStyle, cropMode = "blur", width, height, onProgress } = opts;
 
-  // 1. Recortar y convertir a vertical
+  // 1. Recortar y convertir a vertical (este paso es el crítico)
   onProgress?.("cutting", 0);
   let clipBlob = await cutClipVertical(sourceBlob, {
     start,
     end,
     cropMode,
+    width,
+    height,
     onProgress: (r) => onProgress?.("cutting", r),
   });
   if (!clipBlob) return null;
+  onProgress?.("cutting", 1);
 
-  // 2. Generar miniatura (del clip vertical ya cortado)
+  // 2. Generar miniatura (no fatal si falla)
   onProgress?.("thumbnail", 0);
-  const thumbTime = Math.min(1, Math.max(0.5, (end - start) / 4));
-  const thumbnailBlob = await generateThumbnail(clipBlob, thumbTime, 720);
+  let thumbnailBlob: Blob | null = null;
+  try {
+    const thumbTime = Math.min(1, Math.max(0.5, (end - start) / 4));
+    thumbnailBlob = await generateThumbnail(clipBlob, thumbTime, 720);
+  } catch (err) {
+    console.warn("Thumbnail falló (no fatal):", err);
+    thumbnailBlob = null;
+  }
+  onProgress?.("thumbnail", 1);
 
-  // 3. Quemar subtítulos si hay
+  // 3. Quemar subtítulos si hay (no fatal si falla: devolver clip sin subtítulos)
   if (srtContent && srtContent.trim().length > 0) {
     onProgress?.("subtitles", 0);
-    const subbed = await burnSubtitles(clipBlob, {
-      srtContent,
-      style: subtitleStyle,
-      onProgress: (r) => onProgress?.("subtitles", r),
-    });
-    if (subbed) {
-      clipBlob = subbed;
+    try {
+      const subbed = await burnSubtitles(clipBlob, {
+        srtContent,
+        style: subtitleStyle,
+        onProgress: (r) => onProgress?.("subtitles", r),
+      });
+      if (subbed) {
+        clipBlob = subbed;
+      } else {
+        console.warn("Quemar subtítulos devolvió null (no fatal): usando clip sin subtítulos quemados");
+      }
+    } catch (err) {
+      console.warn("burnSubtitles falló (no fatal):", err);
     }
+    onProgress?.("subtitles", 1);
   }
 
   onProgress?.("done", 1);

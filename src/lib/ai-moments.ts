@@ -27,7 +27,8 @@ export interface TranscribeProgress {
 }
 
 /** Transcribe un vídeo extrayendo el audio, troceando y llamando a /api/transcribe.
- *  Devuelve la transcripción con timestamps a nivel de segmento. */
+ *  Devuelve la transcripción con timestamps a nivel de segmento.
+ *  NOTA: el ASR del SDK z-ai limita a 30s por chunk, usamos 25s con margen. */
 export async function transcribeVideo(
   videoBlob: Blob,
   opts?: {
@@ -36,9 +37,9 @@ export async function transcribeVideo(
     onProgress?: (p: TranscribeProgress) => void;
   }
 ): Promise<TranscriptResult | null> {
-  const { language = "es", segmentSeconds = 60, onProgress } = opts ?? {};
+  const { language = "es", segmentSeconds = 25, onProgress } = opts ?? {};
 
-  // 1. Extraer y trocear audio con ffmpeg.wasm
+  // 1. Extraer y trocear audio con ffmpeg.wasm (respetando el límite de 30s del ASR)
   onProgress?.({ stage: "extracting", current: 0, total: 0, message: "Extrayendo audio del vídeo…" });
   const segments = await extractAudioSegments(videoBlob, segmentSeconds);
   if (!segments || segments.length === 0) {
@@ -46,7 +47,7 @@ export async function transcribeVideo(
     return null;
   }
 
-  // 2. Transcribir cada segmento secuencialmente (evita saturar el servidor)
+  // 2. Transcribir cada segmento con delay entre llamadas (evitar rate-limit 429)
   const resultSegments: TranscriptSegment[] = [];
   let lastEnd = 0;
 
@@ -59,7 +60,19 @@ export async function transcribeVideo(
     });
 
     try {
-      const text = await transcribeChunk(segments[i].blob, language);
+      // Reintentos con backoff exponencial ante 429
+      let text: string | null = null;
+      let attempt = 0;
+      const maxAttempts = 4;
+      while (attempt < maxAttempts && !text) {
+        text = await transcribeChunk(segments[i].blob, language);
+        if (!text && attempt < maxAttempts - 1) {
+          // Backoff: 1s, 2s, 4s
+          await new Promise((r) => setTimeout(r, 1000 * Math.pow(2, attempt)));
+        }
+        attempt++;
+      }
+
       if (text && text.trim().length > 0) {
         // Repartir el texto en frases y asignar timestamps estimados
         const sentences = splitIntoSentences(text);
@@ -82,6 +95,11 @@ export async function transcribeVideo(
     } catch (err) {
       console.warn(`Error transcribiendo segmento ${i}:`, err);
       // continuar con el siguiente
+    }
+
+    // Pequeña pausa entre segmentos para no saturar el rate-limit
+    if (i < segments.length - 1) {
+      await new Promise((r) => setTimeout(r, 400));
     }
   }
 

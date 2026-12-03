@@ -186,18 +186,25 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
       let text: string;
       if (style.karaoke && cue.words && cue.words.length > 1) {
         // Karaoke: cada palabra con su \k tag (centésimas de segundo)
+        // + resaltado de palabras de impacto con color secundario (amarillo)
         text = cue.words
           .map((w) => {
             const dur = Math.max(1, Math.round((w.end - w.start) * 100));
-            return `{\\k${dur}}${w.text}`;
+            const cleanWord = w.text.toLowerCase().replace(/[.,;:!?¿¡()"]/g, "");
+            // Si es palabra de impacto, la ponemos en MAYÚSCULAS + color secundario
+            const isImpact = cleanWord.length >= 3 && IMPACT_WORDS.has(cleanWord);
+            const displayWord = isImpact || style.uppercase ? w.text.toUpperCase() : w.text;
+            const prefix = isImpact && !style.uppercase ? `{\\k${dur}\\1c&H0000F7FF&}` : `{\\k${dur}}`;
+            return `${prefix}${displayWord}`;
           })
           .join(" ");
       } else {
-        text = cue.text;
+        // Sin karaoke: aplicar resaltado de palabras de impacto
+        text = highlightImpactWords(cue.text, style.uppercase);
+        if (style.uppercase) text = text.toUpperCase();
       }
-      if (style.uppercase) text = text.toUpperCase();
-      // Pequeña animación: fade in/out
-      text = `{\\fad(80,80)}${text}`;
+      // Pequeña animación: fade in/out + escala de entrada para enganchar
+      text = `{\\fad(60,60)}${text}`;
       return `Dialogue: 0,${formatTime(cue.start)},${formatTime(cue.end)},Default,,0,0,0,,${text}`;
     })
     .join("\n");
@@ -210,6 +217,52 @@ export function previewSubtitleText(cue: SubtitleCue, style: SubtitleStyle): str
   let text = cue.text;
   if (style.uppercase) text = text.toUpperCase();
   return text;
+}
+
+/** Palabras de impacto que merecen MAYÚSCULAS extra (incluso en estilo no-uppercase)
+ *  para crear contraste visual y retención. */
+const IMPACT_WORDS = new Set([
+  "nunca", "nadie", "siempre", "todo", "todos", "absoluto", "absolutamente",
+  "increíble", "increible", "imposible", "imposible", "secreto", "secreta",
+  "descubrí", "descubri", "descubrir", "encontré", "encontre",
+  "juro", "jurar", "locura", "loco", "loca", "histórico", "historico",
+  "no", "sí", "si", "stop", "frena", "espera", "atención", "atencion",
+  "mira", "mirad", "ojo", "cuidado", "alerta", "atención",
+  "error", "fallo", "roto", "rotísimo", "rotisimo",
+  "mejor", "peor", "primero", "último", "ultimo", "único", "unico",
+  "gratis", "free", "viral", "millón", "millon", "miles",
+  "guau", "wow", "omg", "dios", "coño", "joder", "hostia",
+  "verdad", "falso", "mentira",
+]);
+
+/** Resalta en MAYÚSCULAS las palabras de impacto dentro de un cue.
+ *  Esto crea el efecto "caption highlight" típico de TikTok que dispara retención. */
+export function highlightImpactWords(text: string, alreadyUppercase: boolean): string {
+  if (alreadyUppercase) return text;
+  return text
+    .split(/(\s+)/)
+    .map((tok) => {
+      const clean = tok.toLowerCase().replace(/[.,;:!?¿¡()"]/g, "");
+      if (clean.length >= 3 && IMPACT_WORDS.has(clean)) {
+        return tok.toUpperCase();
+      }
+      return tok;
+    })
+    .join("");
+}
+
+/** Convierte un color ASS (&H00BBGGRR&) a CSS rgba para previsualización. */
+export function assColorToCss(ass: string): string {
+  // Formato ASS: &H00BBGGRR& o &H80BBGGRR& (los 2 primeros hex = alpha invertido)
+  const m = ass.match(/&H([0-9A-Fa-f]{2})?([0-9A-Fa-f]{2})([0-9A-Fa-f]{2})([0-9A-Fa-f]{2})&?/);
+  if (!m) return "#ffffff";
+  const alphaHex = m[1] ?? "00";
+  const b = parseInt(m[2], 16);
+  const g = parseInt(m[3], 16);
+  const r = parseInt(m[4], 16);
+  // Alpha en ASS: 00 = opaco, FF = transparente. Invertir.
+  const a = 1 - parseInt(alphaHex, 16) / 255;
+  return `rgba(${r}, ${g}, ${b}, ${a.toFixed(2)})`;
 }
 
 /** Estilos de subtítulos disponibles (alias de SUBTITLE_STYLES para el editor). */

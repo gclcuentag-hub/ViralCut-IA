@@ -400,7 +400,11 @@ export function ClipsView() {
 
                   {/* Badge de puntuación (arriba-izquierda) */}
                   <div className="pointer-events-none absolute left-2 top-2 z-20">
-                    <ViralScoreBadge score={clip.viralScore} size="sm" />
+                    <ViralScoreBadge
+                      score={clip.viralScore}
+                      size="sm"
+                      className="bg-black/75 ring-1 ring-white/20 shadow-lg backdrop-blur"
+                    />
                   </div>
 
                   {/* Checkbox de selección (arriba-derecha) */}
@@ -479,16 +483,17 @@ export function ClipsView() {
                     <Button
                       variant="secondary"
                       size="sm"
-                      className="h-7 gap-1 px-2 text-xs"
+                      className="h-7 shrink-0 gap-1 px-2 text-xs"
                       onClick={() => handleDownload(clip)}
                       disabled={isDownloading}
+                      aria-label="Descargar MP4"
                     >
                       {isDownloading ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
                       ) : (
                         <Download className="h-3.5 w-3.5" />
                       )}
-                      Descargar
+                      MP4
                     </Button>
                   </div>
                 </div>

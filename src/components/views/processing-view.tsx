@@ -228,7 +228,7 @@ export function ProcessingView() {
 
       const transcript = await transcribeVideo(videoBlob, {
         language: config.language,
-        segmentSeconds: 60,
+        segmentSeconds: 25, // límite del ASR z-ai es 30s; 25s con margen
         onProgress: transcribeProgressHandler,
       });
 
@@ -291,8 +291,9 @@ export function ProcessingView() {
 
       const subtitleStyle = SUBTITLE_STYLES.find((s) => s.id === config.subtitleStyle) ?? SUBTITLE_STYLES[0];
       const generatedClips: Clip[] = [];
-      const targetHeight = config.quality === "720p" ? 1280 : 1920;
-      const targetWidth = config.quality === "720p" ? 720 : 1080;
+      // Forzar 720p por defecto para mayor estabilidad de ffmpeg.wasm (memory limits).
+      const targetHeight = 1280;
+      const targetWidth = 720;
 
       for (let i = 0; i < finalMoments.length; i++) {
         const m = finalMoments[i];
@@ -303,8 +304,11 @@ export function ProcessingView() {
         setOverallProgress(60 + (i / finalMoments.length) * 38);
 
         try {
-          // Generar subtítulos del clip (cues relativos al clip)
-          let srtContent: string | null = null;
+          // Generar subtítulos del clip (cues relativos al clip) para el editor (overlay HTML/CSS).
+          // NOTA: No quemamos subtítulos en ffmpeg.wasm porque el filtro `subtitles=` causa
+          // "memory access out of bounds" en el core single-thread. Los subtítulos se
+          // muestran como overlay en el reproductor del editor y se pueden exportar como SRT.
+          // El usuario puede pedir "quemar subtítulos" en el editor para un clip concreto.
           let cues: SubtitleCue[] = [];
           if (config.autoSubtitles) {
             cues = segmentsToCues(
@@ -314,27 +318,16 @@ export function ProcessingView() {
               42,
               3.5
             );
-            if (cues.length > 0) {
-              srtContent = cuesToASS(cues, subtitleStyle);
-            }
           }
 
-          // Renderizar el clip (recorte + 9:16 + subtítulos)
+          // Renderizar el clip (sólo recorte + 9:16 vertical, sin quemar subtítulos)
           const { renderFullClip } = await import("@/lib/ffmpeg-wasm");
           const result = await renderFullClip(videoBlob, {
             start: m.start,
             end: m.end,
-            srtContent,
-            subtitleStyle: {
-              fontSize: subtitleStyle.fontSize,
-              primaryColor: subtitleStyle.primaryColor,
-              outlineColor: subtitleStyle.outlineColor,
-              backColor: subtitleStyle.backColor,
-              fontName: subtitleStyle.fontName,
-              bold: subtitleStyle.bold,
-              marginV: subtitleStyle.marginV,
-              alignment: subtitleStyle.alignment,
-            },
+            srtContent: null, // no quemar subtítulos aquí (overlay en editor)
+            width: targetWidth,
+            height: targetHeight,
             cropMode: "blur",
             onProgress: (stage, ratio) => {
               const sub = (i + ratio) / finalMoments.length;
@@ -346,18 +339,30 @@ export function ProcessingView() {
           });
 
           if (!result || !result.clipBlob) {
-            console.warn(`No se pudo renderizar el clip ${i + 1}`);
+            console.warn(`[ViralCut] No se pudo renderizar el clip ${i + 1}`);
             continue;
           }
 
           // Guardar el clip en IndexedDB
           const clipBlobId = `clip_${project.id}_${i}_${Date.now()}`;
-          await saveClipBlob(clipBlobId, result.clipBlob);
+          console.log(`[ViralCut] Clip ${i + 1} renderizado (${(result.clipBlob.size / 1024 / 1024).toFixed(2)}MB), guardando en IndexedDB…`);
+          try {
+            await saveClipBlob(clipBlobId, result.clipBlob);
+            console.log(`[ViralCut] Clip ${i + 1} guardado en IndexedDB con id ${clipBlobId}`);
+          } catch (saveErr) {
+            console.error(`[ViralCut] Error guardando clip ${i + 1} en IndexedDB:`, saveErr);
+            continue;
+          }
 
           // Crear miniatura como data URL si existe
           let thumbUrl: string | null = null;
           if (result.thumbnailBlob) {
-            thumbUrl = await blobToDataURL(result.thumbnailBlob);
+            try {
+              thumbUrl = await blobToDataURL(result.thumbnailBlob);
+            } catch (e) {
+              console.warn(`[ViralCut] No se pudo convertir miniatura a dataURL:`, e);
+              thumbUrl = null;
+            }
           }
 
           // Crear el clip en localStorage

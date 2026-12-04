@@ -499,7 +499,7 @@ export function ProcessingView() {
           }
 
           // Generar efectos virales para el clip
-          let viralEffects = null;
+          let viralEffects: import("@/lib/viral-effects").ClipEffectsConfig | null = null;
           try {
             const { generateViralEffects } = await import("@/lib/viral-effects");
             viralEffects = generateViralEffects({

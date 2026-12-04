@@ -487,12 +487,38 @@ export function ProcessingView() {
             );
           }
 
-          // Renderizar el clip (sólo recorte + 9:16 vertical, sin quemar subtítulos)
+          // Generar subtítulos SRT del clip para quemarlos en el vídeo
+          let srtContent: string | null = null;
+          if (config.autoSubtitles && transcript && transcript.segments.length > 0) {
+            try {
+              const { cuesToSRT } = await import("@/lib/subtitles");
+              srtContent = cuesToSRT(cues);
+            } catch (e) {
+              console.warn("No se pudo generar SRT:", e);
+            }
+          }
+
+          // Generar efectos virales para el clip
+          let viralEffects = null;
+          try {
+            const { generateViralEffects } = await import("@/lib/viral-effects");
+            viralEffects = generateViralEffects({
+              clipDuration: m.end - m.start,
+              category: m.category,
+              emotion: m.emotion,
+              contentType: config.contentType,
+              transcript: m.text,
+            });
+          } catch (e) {
+            console.warn("No se pudieron generar efectos virales:", e);
+          }
+
+          // Renderizar el clip CON subtítulos quemados
           const { renderFullClip } = await import("@/lib/ffmpeg-wasm");
           const result = await renderFullClip(videoBlob, {
             start: m.start,
             end: m.end,
-            srtContent: null, // no quemar subtítulos aquí (overlay en editor)
+            srtContent, // Quemar subtítulos en el clip
             width: targetWidth,
             height: targetHeight,
             cropMode: "blur",
@@ -532,7 +558,7 @@ export function ProcessingView() {
             }
           }
 
-          // Crear el clip en localStorage
+          // Crear el clip en localStorage con efectos virales
           const clip: Clip = {
             id: clipBlobId,
             projectId: project.id,
@@ -551,7 +577,7 @@ export function ProcessingView() {
             aspectRatio: "9:16",
             resolution: `${targetWidth}x${targetHeight}`,
             status: "ready",
-            editConfig: null,
+            editConfig: viralEffects ? JSON.stringify(viralEffects) : null,
             selected: false,
             createdAt: new Date().toISOString(),
             updatedAt: new Date().toISOString(),

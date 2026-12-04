@@ -228,6 +228,7 @@ export function EditorView() {
   const [quality, setQuality] = useState<Quality>("1080p");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
+  const [viralEffects, setViralEffects] = useState<any>(null);
 
   // Collapsible de subtítulos
   const [textOpen, setTextOpen] = useState(false);
@@ -334,6 +335,18 @@ export function EditorView() {
       setSubtitleStyleId(ec.subtitleStyleId ?? "tiktok");
       setCropMode(ec.cropMode ?? "blur");
       setQuality(ec.quality ?? "1080p");
+
+      // Cargar efectos virales si existen
+      if (found.editConfig) {
+        try {
+          const parsed = JSON.parse(found.editConfig);
+          if (parsed.effects) {
+            setViralEffects(parsed);
+          }
+        } catch {
+          // no fatal
+        }
+      }
 
       // Metadatos
       setTitle(found.description || `Clip ${Math.round(found.startTime)}s`);
@@ -670,6 +683,65 @@ export function EditorView() {
                     {currentCategory.label}
                   </Badge>
                 </div>
+
+                {/* Overlay de efectos virales */}
+                {viralEffects && viralEffects.effects && (
+                  <div className="pointer-events-none absolute inset-0 z-5">
+                    {/* Hook text en la parte superior */}
+                    {viralEffects.effects
+                      .filter((e: any) => e.type === "hook-text")
+                      .map((e: any, idx: number) => (
+                        <div
+                          key={`hook-${idx}`}
+                          className="absolute left-1/2 top-[15%] -translate-x-1/2 animate-pulse"
+                        >
+                          <span className="rounded-lg bg-red-600 px-3 py-1 text-sm font-black text-white shadow-lg">
+                            {e.data?.text}
+                          </span>
+                        </div>
+                      ))}
+
+                    {/* Emoji pop */}
+                    {viralEffects.effects
+                      .filter((e: any) => e.type === "emoji-pop")
+                      .map((e: any, idx: number) => (
+                        <div
+                          key={`emoji-${idx}`}
+                          className="absolute bottom-[20%] right-[10%] text-4xl animate-bounce"
+                        >
+                          {e.data?.emoji}
+                        </div>
+                      ))}
+
+                    {/* Barra de progreso de retención */}
+                    {viralEffects.effects
+                      .filter((e: any) => e.type === "progress-bar")
+                      .map((e: any, idx: number) => (
+                        <div
+                          key={`prog-${idx}`}
+                          className="absolute bottom-0 left-0 right-0 h-1 bg-black/50"
+                        >
+                          <div className="h-full bg-gradient-to-r from-violet-500 to-blue-500" style={{ width: "35%" }} />
+                        </div>
+                      ))}
+
+                    {/* Indicador de efectos activos */}
+                    <div className="absolute bottom-2 left-2 flex gap-1">
+                      {viralEffects.effects.some((e: any) => e.type === "zoom-punch-in") && (
+                        <span className="rounded bg-violet-600/80 px-1.5 py-0.5 text-[9px] font-bold text-white">ZOOM</span>
+                      )}
+                      {viralEffects.effects.some((e: any) => e.type === "subtitle-highlight") && (
+                        <span className="rounded bg-blue-600/80 px-1.5 py-0.5 text-[9px] font-bold text-white">SUBS</span>
+                      )}
+                      {viralEffects.effects.some((e: any) => e.type === "color-flash") && (
+                        <span className="rounded bg-orange-600/80 px-1.5 py-0.5 text-[9px] font-bold text-white">FLASH</span>
+                      )}
+                      {viralEffects.effects.some((e: any) => e.type === "speed-ramp") && (
+                        <span className="rounded bg-green-600/80 px-1.5 py-0.5 text-[9px] font-bold text-white">SPEED</span>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
             </CardContent>
           </Card>

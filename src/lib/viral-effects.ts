@@ -70,7 +70,7 @@ export interface ClipEffectsConfig {
     fontWeight: number;
     highlightColor: string;
     position: "top" | "center" | "bottom";
-    animation: "pop" | "slide" | "fade" | "karaoke";
+    animation: "pop" | "slide" | "fade" | "karaoke" | "bounce";
   };
   /** Velocidad de corte recomendada */
   cutPace: "slow" | "medium" | "fast" | "hyper";

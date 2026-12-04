@@ -655,7 +655,7 @@ export function EditorView() {
                   />
                 ) : youtubeId && clip ? (
                   <div
-                    className="h-full w-full transition-transform duration-300"
+                    className="h-full w-full overflow-hidden"
                     style={{
                       transform: viralEffects?.effects?.some((e: any) => e.type === "zoom-punch-in")
                         ? "scale(1.15)"
@@ -668,11 +668,10 @@ export function EditorView() {
                     }}
                   >
                     <iframe
-                      src={`https://www.youtube-nocookie.com/embed/${youtubeId}?start=${Math.floor(clip.startTime)}&end=${Math.ceil(clip.endTime)}&rel=0&modestbranding=1&playsinline=1&autoplay=0&controls=1`}
-                      title="Previsualización del clip"
+                      src={`https://www.youtube-nocookie.com/embed/${youtubeId}?start=${Math.floor(clip.startTime)}&end=${Math.ceil(clip.endTime)}&rel=0&modestbranding=1&playsinline=1&autoplay=0&controls=1&disablekb=1&iv_load_policy=3&fs=0`}
+                      title="Clip de YouTube"
                       className="absolute inset-0 h-full w-full"
                       allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                      allowFullScreen
                     />
                   </div>
                 ) : (

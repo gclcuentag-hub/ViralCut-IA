@@ -208,16 +208,20 @@ export function generateViralEffects(opts: {
     });
   }
 
-  // 5. Emoji pop (todos los formatos lo usan)
-  const emojis = EMOJI_MAP[category] || EMOJI_MAP.general;
-  const emoji = emojis[Math.floor(Math.random() * emojis.length)];
-  effects.push({
-    type: "emoji-pop",
-    start: clipDuration * 0.6,
-    duration: 1.5,
-    intensity: 0.8,
-    data: { emoji },
-  });
+  // 5. Emoji pop (solo en momentos de alta energía/viralidad, no en todos)
+  // Aparece en clips con puntuación alta o categorías de alta reacción
+  const shouldShowEmoji = ["humor", "sorpresa", "reaccion", "accion"].includes(category);
+  if (shouldShowEmoji) {
+    const emojis = EMOJI_MAP[category] || EMOJI_MAP.general;
+    const emoji = emojis[Math.floor(Math.random() * emojis.length)];
+    effects.push({
+      type: "emoji-pop",
+      start: clipDuration * 0.6,
+      duration: 1.5,
+      intensity: 0.8,
+      data: { emoji },
+    });
+  }
 
   // 6. Zoom final (punch-out) para cerrar el clip
   if (clipDuration > 10) {

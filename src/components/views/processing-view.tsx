@@ -127,9 +127,9 @@ export function ProcessingView() {
     }
   }, [activeProjectId, navigate]);
 
-  // ============ YouTube Fast Pipeline ============
-  // Genera clips sin descargar el vídeo. Usa embeds de YouTube con efectos virales.
-  // Incluye: análisis IA para selección de momentos, efectos de retención, subtítulos.
+  // ============ YouTube Pipeline (descarga + recorte real) ============
+  // Descarga el vídeo de YouTube y recorta clips reales con ffmpeg.wasm.
+  // Los clips son MP4 recortados (no embeds), con efectos virales y subtítulos.
   const runYouTubeFastPipeline = useCallback(async (
     proj: Project,
     ytId: string,
@@ -154,48 +154,79 @@ export function ProcessingView() {
     };
 
     try {
-      // Etapa 1: Importar (instantáneo - solo metadata)
+      // Etapa 1: Importar (metadata instantánea)
       updateStage("importing", { status: "done", progress: 100, detail: "Vídeo de YouTube" });
+      setOverallProgress(5);
+
+      // Etapa 2: Descargar el vídeo completo de YouTube
+      updateStage("extracting-audio", { status: "active", progress: 20, detail: "Descargando vídeo de YouTube…" });
       setOverallProgress(10);
 
-      // Etapa 2: Obtener duración via YouTube IFrame API
-      updateStage("extracting-audio", { status: "active", progress: 50, detail: "Obteniendo duración del vídeo…" });
-      let duration = proj.duration || 0;
+      const { downloadVideoFromUrl } = await import("@/lib/downloader");
+      const { saveVideoBlob } = await import("@/lib/idb-storage");
+      const { loadFFmpeg, getVideoMetadata } = await import("@/lib/ffmpeg-wasm");
 
-      if (duration === 0) {
-        duration = await new Promise<number>((resolve) => {
-          if (typeof window === "undefined" || !window.YT) {
-            resolve(600);
-            return;
-          }
-          const player = new window.YT.Player("yt-duration-probe", {
-            videoId: ytId,
-            events: {
-              onReady: (e: any) => {
-                const d = e.target.getDuration();
-                player.destroy();
-                resolve(d > 0 ? d : 600);
-              },
-              onError: () => resolve(600),
-            },
-          });
-          setTimeout(() => resolve(600), 8000);
+      let videoBlob: Blob | null = null;
+      let duration = 0;
+      let videoBlobId: string | null = null;
+
+      try {
+        const result = await downloadVideoFromUrl(proj.sourceUrl!, {
+          quality: 720,
+          onProgress: (p) => {
+            const pct = Math.round(p.ratio * 100);
+            updateStage("extracting-audio", {
+              progress: 20 + pct * 0.6,
+              detail: `Descargando… ${pct}%`,
+            });
+            setOverallProgress(10 + pct * 0.3);
+          },
         });
+
+        if (result && result.blob) {
+          videoBlob = result.blob;
+          duration = result.duration || 0;
+          videoBlobId = `vid_${proj.id}_${Date.now()}`;
+          await saveVideoBlob(videoBlobId, videoBlob);
+          updateProjectState({ videoBlobId, duration, fileSize: videoBlob.size });
+        }
+      } catch (dlErr) {
+        console.warn("Descarga de YouTube falló:", dlErr);
       }
 
-      updateProjectState({ duration, width: 1920, height: 1080, resolution: "1920x1080" });
-      updateStage("extracting-audio", { status: "done", progress: 100, detail: `Duración: ${formatDuration(duration)}` });
-      setOverallProgress(25);
+      if (!videoBlob) {
+        // Fallback: usar embed de YouTube si la descarga falla
+        updateStage("extracting-audio", { status: "done", progress: 100, detail: "Usando modo embed (descarga no disponible)" });
+        duration = proj.duration || 600;
+        setOverallProgress(30);
+      } else {
+        // Obtener duración real del blob si no la tenemos
+        if (!duration) {
+          try {
+            const meta = await getVideoMetadata(videoBlob);
+            if (meta && meta.duration > 0) duration = meta.duration;
+          } catch {
+            duration = proj.duration || 600;
+          }
+        }
+        updateProjectState({ duration });
+        updateStage("extracting-audio", { status: "done", progress: 100, detail: `Descargado (${(videoBlob.size / 1024 / 1024).toFixed(1)}MB)` });
+        setOverallProgress(35);
+
+        // Cargar ffmpeg.wasm para recortar
+        updateStage("transcribing", { status: "active", progress: 30, detail: "Cargando motor de recorte…" });
+        await loadFFmpeg();
+      }
+
+      updateStage("transcribing", { status: "done", progress: 100, detail: videoBlob ? "Listo para recortar" : "Sin transcripción" });
+      setOverallProgress(40);
 
       // Etapa 3-4: Análisis IA para detectar mejores momentos
-      updateStage("transcribing", { status: "active", progress: 50, detail: "Analizando contenido con IA…" });
-      setOverallProgress(35);
+      updateStage("analyzing", { status: "active", progress: 50, detail: "Analizando con IA…" });
 
-      // Generar momentos con análisis IA (basado en título y tipo de contenido)
       let finalMoments: AIMoment[] = [];
       try {
         const { analyzeMoments } = await import("@/lib/ai-moments");
-        // Crear segmentos sintéticos basados en la duración para el análisis IA
         const syntheticSegments: Array<{ start: number; end: number; text: string }> = [];
         const segCount = Math.min(Math.floor(duration / 30), 20);
         for (let i = 0; i < segCount; i++) {
@@ -219,10 +250,9 @@ export function ProcessingView() {
           finalMoments = analysis.moments;
         }
       } catch (err) {
-        console.warn("Análisis IA no disponible, usando distribución inteligente:", err);
+        console.warn("Análisis IA no disponible:", err);
       }
 
-      // Fallback: distribución uniforme si la IA falla
       if (finalMoments.length === 0) {
         finalMoments = generateUniformMoments(
           config.numClips,
@@ -232,27 +262,71 @@ export function ProcessingView() {
         );
       }
 
-      updateStage("transcribing", { status: "done", progress: 100, detail: "Análisis completado" });
-
-      // Etapa 5-6: Puntuación y selección
-      updateStage("analyzing", { status: "active", progress: 50 });
-      updateStage("scoring", { status: "active", progress: 50 });
       setMoments(finalMoments);
       updateStage("analyzing", { status: "done", progress: 100 });
       updateStage("scoring", { status: "done", progress: 100 });
       updateStage("selecting", { status: "done", progress: 100, detail: `${finalMoments.length} momentos seleccionados` });
-      setOverallProgress(60);
+      setOverallProgress(55);
 
-      // Etapa 7: Generar clips con efectos virales y subtítulos
-      updateStage("rendering", { status: "active", progress: 50, detail: "Generando clips con efectos virales…" });
+      // Etapa 5: Recortar clips reales con ffmpeg.wasm (si tenemos el vídeo)
+      updateStage("rendering", { status: "active", progress: 0, detail: "Recortando clips…" });
 
       deleteLocalClipsByProject(proj.id);
       const generatedClips: Clip[] = [];
+      const targetWidth = 720;
+      const targetHeight = 1280;
 
       for (let i = 0; i < finalMoments.length; i++) {
         const m = finalMoments[i];
+        updateStage("rendering", {
+          progress: (i / finalMoments.length) * 100,
+          detail: `Recortando clip ${i + 1} de ${finalMoments.length}…`,
+        });
+        setOverallProgress(55 + (i / finalMoments.length) * 40);
 
-        // Generar efectos virales para cada clip
+        let clipBlobId: string | null = null;
+        let thumbUrl: string | null = `https://img.youtube.com/vi/${ytId}/hqdefault.jpg`;
+        let clipSubtitles: string | null = null;
+
+        // Si tenemos el vídeo descargado, recortar el clip real
+        if (videoBlob) {
+          try {
+            const { renderFullClip } = await import("@/lib/ffmpeg-wasm");
+            const result = await renderFullClip(videoBlob, {
+              start: m.start,
+              end: m.end,
+              srtContent: null,
+              width: targetWidth,
+              height: targetHeight,
+              cropMode: "blur",
+              onProgress: (stage, ratio) => {
+                updateStage("rendering", {
+                  progress: ((i + ratio) / finalMoments.length) * 100,
+                  detail: `Clip ${i + 1}: ${stage}…`,
+                });
+              },
+            });
+
+            if (result && result.clipBlob) {
+              clipBlobId = `clip_${proj.id}_${i}_${Date.now()}`;
+              const { saveClipBlob } = await import("@/lib/idb-storage");
+              await saveClipBlob(clipBlobId, result.clipBlob);
+
+              if (result.thumbnailBlob) {
+                try {
+                  const { blobToDataURL } = await import("@/lib/ffmpeg-wasm");
+                  thumbUrl = await blobToDataURL(result.thumbnailBlob);
+                } catch {
+                  // mantener thumbnail de YouTube
+                }
+              }
+            }
+          } catch (err) {
+            console.warn(`Error recortando clip ${i + 1}:`, err);
+          }
+        }
+
+        // Generar efectos virales para el clip
         let viralEffects: import("@/lib/viral-effects").ClipEffectsConfig | null = null;
         try {
           const { generateViralEffects } = await import("@/lib/viral-effects");
@@ -267,27 +341,18 @@ export function ProcessingView() {
           console.warn("No se pudieron generar efectos virales:", e);
         }
 
-        // Generar subtítulos sintéticos basados en la descripción del momento
-        let subtitleCues: any[] = [];
+        // Generar subtítulos
         if (config.autoSubtitles) {
           const clipDur = m.end - m.start;
-          // Crear cues de subtítulos basados en la descripción y razón
-          const texts = [
-            m.description || "Momento clave",
-            m.reason || "Alto potencial de retención",
+          const subtitleCues = [
+            { start: 0, end: clipDur * 0.5, text: m.description || "Momento clave" },
+            { start: clipDur * 0.5, end: clipDur, text: m.reason || "Alto potencial viral" },
           ];
-          const cueDur = clipDur / texts.length;
-          texts.forEach((text, idx) => {
-            subtitleCues.push({
-              start: idx * cueDur,
-              end: (idx + 1) * cueDur,
-              text: text,
-            });
-          });
+          clipSubtitles = JSON.stringify(subtitleCues);
         }
 
         const clip: Clip = {
-          id: `ytclip_${proj.id}_${i}_${Date.now()}`,
+          id: clipBlobId || `ytclip_${proj.id}_${i}_${Date.now()}`,
           projectId: proj.id,
           startTime: m.start,
           endTime: m.end,
@@ -298,11 +363,11 @@ export function ProcessingView() {
           emotion: m.emotion,
           reason: m.reason,
           transcript: m.text,
-          subtitles: subtitleCues.length > 0 ? JSON.stringify(subtitleCues) : null,
-          clipBlobId: null,
-          thumbnailUrl: `https://img.youtube.com/vi/${ytId}/hqdefault.jpg`,
+          subtitles: clipSubtitles,
+          clipBlobId,
+          thumbnailUrl: thumbUrl,
           aspectRatio: "9:16",
-          resolution: "1080x1920",
+          resolution: `${targetWidth}x${targetHeight}`,
           status: "ready" as const,
           editConfig: viralEffects ? JSON.stringify(viralEffects) : null,
           selected: false,
@@ -311,18 +376,12 @@ export function ProcessingView() {
         };
         saveLocalClip(clip);
         generatedClips.push(clip);
-
-        updateStage("rendering", {
-          progress: ((i + 1) / finalMoments.length) * 100,
-          detail: `Clip ${i + 1}/${finalMoments.length} generado`,
-        });
       }
 
       setClips(generatedClips);
       upsertClips(generatedClips);
-      updateStage("rendering", { status: "done", progress: 100, detail: `${generatedClips.length} clips generados` });
+      updateStage("rendering", { status: "done", progress: 100, detail: `${generatedClips.length} clips recortados` });
 
-      // Finalizar
       updateProjectState({
         status: "done",
         progress: 100,
@@ -333,11 +392,12 @@ export function ProcessingView() {
       setOverallProgress(100);
       setProcessing(false);
 
+      const recortados = generatedClips.filter((c) => c.clipBlobId).length;
       toast.success("¡Clips generados!", {
-        description: `${generatedClips.length} clips con efectos virales listos.`,
+        description: `${recortados} clips recortados, ${generatedClips.length - recortados} en modo embed.`,
       });
     } catch (err) {
-      console.error("YouTube fast pipeline error:", err);
+      console.error("YouTube pipeline error:", err);
       const msg = err instanceof Error ? err.message : "Error desconocido";
       setError(msg);
       updateProjectState({ status: "error", errorMessage: msg });

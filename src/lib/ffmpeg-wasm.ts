@@ -545,3 +545,19 @@ export async function renderFullClip(
   onProgress?.("done", 1);
   return { clipBlob, thumbnailBlob };
 }
+
+/** Convierte un Blob a una data URL (base64). Útil para miniaturas en localStorage. */
+export async function blobToDataURL(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      if (typeof reader.result === "string") {
+        resolve(reader.result);
+      } else {
+        reject(new Error("No se pudo convertir el blob a data URL"));
+      }
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(blob);
+  });
+}

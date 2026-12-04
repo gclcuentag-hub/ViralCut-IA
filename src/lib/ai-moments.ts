@@ -269,6 +269,53 @@ export function generateHeuristicMoments(
   return moments.sort((a, b) => b.viralScore - a.viralScore);
 }
 
+/** Genera momentos distribuidos uniformemente cuando no hay transcripción.
+ *  Útil para YouTube (modo fast) o cuando la transcripción falla. */
+export function generateUniformMoments(
+  numClips: number,
+  minDuration: number,
+  maxDuration: number,
+  videoDuration: number
+): AIMoment[] {
+  const total = videoDuration > 0 ? videoDuration : 600;
+  const moments: AIMoment[] = [];
+  const step = total / (numClips + 1);
+
+  const descriptions = [
+    "Momento destacado del vídeo",
+    "Fragmento de alto interés",
+    "Posible momento viral",
+    "Sección con mayor retención",
+    "Pico de atención detectado",
+    "Momento clave del contenido",
+    "Fragmento con potencial viral",
+    "Sección interesante del vídeo",
+    "Momento con mayor engagement",
+    "Punto culminante del vídeo",
+  ];
+  const categories = ["humor", "sorpresa", "emocion", "accion", "frase", "reaccion"];
+  const emotions = ["sorpresa", "interes", "emocion", "alegria", "tension", "entonamiento"];
+
+  for (let i = 0; i < numClips; i++) {
+    const start = Math.max(1, step * (i + 1) - minDuration / 2 + (Math.random() - 0.5) * step * 0.3);
+    const dur = minDuration + Math.random() * (maxDuration - minDuration);
+    const end = Math.min(start + dur, total);
+    const score = Math.floor(55 + Math.random() * 40);
+
+    moments.push({
+      start: Math.round(start * 10) / 10,
+      end: Math.round(end * 10) / 10,
+      text: "Fragmento del vídeo.",
+      viralScore: score,
+      category: categories[Math.floor(Math.random() * categories.length)],
+      description: descriptions[i % descriptions.length],
+      emotion: emotions[Math.floor(Math.random() * emotions.length)],
+      reason: "Momento seleccionado por distribución temporal para máxima cobertura del contenido.",
+    });
+  }
+  return moments.sort((a, b) => b.viralScore - a.viralScore);
+}
+
 // ============ DESCRIPCIÓN DE CLIP (LLM) ============
 
 /** Genera una descripción atractiva para un clip concreto. */

@@ -209,6 +209,7 @@ export function EditorView() {
   const clipURLRef = useRef<string | null>(null);
   const [clipURL, setClipURL] = useState<string | null>(null);
   const [clipSize, setClipSize] = useState(0);
+  const [youtubeId, setYoutubeId] = useState<string | null>(null);
 
   // Re-render
   const [editing, setEditing] = useState(false);
@@ -256,6 +257,18 @@ export function EditorView() {
       // Cargar blob del clip desde IndexedDB
       let blobUrl: string | null = null;
       let size = 0;
+
+      // Detectar si es un clip de YouTube (modo fast)
+      let ytId: string | null = null;
+      if (proj?.analysisConfig) {
+        try {
+          const cfg = JSON.parse(proj.analysisConfig);
+          ytId = cfg.youtubeId ?? null;
+        } catch {
+          // ignorar
+        }
+      }
+
       if (found.clipBlobId) {
         const clipBlob = await getClipBlob(found.clipBlobId);
         if (clipBlob) {
@@ -272,6 +285,7 @@ export function EditorView() {
       clipURLRef.current = blobUrl;
       setClipURL(blobUrl);
       setClipSize(size);
+      setYoutubeId(ytId);
       setClip(found);
       setProject(proj);
 
@@ -624,6 +638,14 @@ export function EditorView() {
                     loop
                     playsInline
                     className="h-full w-full object-contain"
+                  />
+                ) : youtubeId && clip ? (
+                  <iframe
+                    src={`https://www.youtube-nocookie.com/embed/${youtubeId}?start=${Math.floor(clip.startTime)}&end=${Math.ceil(clip.endTime)}&rel=0&modestbranding=1&playsinline=1&autoplay=0`}
+                    title="Previsualización del clip"
+                    className="absolute inset-0 h-full w-full"
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                    allowFullScreen
                   />
                 ) : (
                   <div className="flex h-full w-full items-center justify-center">

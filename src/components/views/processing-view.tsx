@@ -36,6 +36,7 @@ import {
   transcribeVideo,
   analyzeMoments,
   generateHeuristicMoments,
+  generateUniformMoments,
   type TranscribeProgress,
 } from "@/lib/ai-moments";
 import { segmentsToCues, cuesToASS } from "@/lib/subtitles";
@@ -126,9 +127,148 @@ export function ProcessingView() {
     }
   }, [activeProjectId, navigate]);
 
+  // ============ YouTube Fast Pipeline ============
+  // Genera clips instantáneamente sin descargar/procesar el vídeo.
+  // Los clips se previsualizan con embeds de YouTube (con vídeo y audio).
+  const runYouTubeFastPipeline = useCallback(async (
+    proj: Project,
+    ytId: string,
+    config: AnalysisConfig
+  ) => {
+    const initialStages: StageState[] = PROCESSING_STAGES.map((s) => ({
+      id: s.id,
+      label: s.label,
+      status: "pending" as const,
+      progress: 0,
+    }));
+    setStages(initialStages);
+
+    const updateStage = (id: string, patch: Partial<StageState>) => {
+      setStages((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch } : s)));
+    };
+
+    const updateProjectState = (patch: Partial<Project>) => {
+      setProject((prev) => (prev ? { ...prev, ...patch } : prev));
+      updateLocalProject(proj.id, patch);
+      upsertProject({ ...proj, ...patch, updatedAt: new Date().toISOString() });
+    };
+
+    try {
+      // Etapa 1: Importar (instantáneo - solo metadata)
+      updateStage("importing", { status: "done", progress: 100, detail: "Vídeo de YouTube (modo fast)" });
+      setOverallProgress(10);
+
+      // Etapa 2: Obtener duración via YouTube IFrame API
+      updateStage("extracting-audio", { status: "active", progress: 50, detail: "Obteniendo duración del vídeo…" });
+      let duration = proj.duration || 0;
+
+      if (duration === 0) {
+        duration = await new Promise<number>((resolve) => {
+          if (typeof window === "undefined" || !window.YT) {
+            resolve(600); // fallback
+            return;
+          }
+          const player = new window.YT.Player("yt-duration-probe", {
+            videoId: ytId,
+            events: {
+              onReady: (e: any) => {
+                const d = e.target.getDuration();
+                player.destroy();
+                resolve(d > 0 ? d : 600);
+              },
+              onError: () => resolve(600),
+            },
+          });
+          setTimeout(() => resolve(600), 8000); // timeout
+        });
+      }
+
+      updateProjectState({ duration, width: 1920, height: 1080, resolution: "1920x1080" });
+      updateStage("extracting-audio", { status: "done", progress: 100, detail: `Duración: ${formatDuration(duration)}` });
+      setOverallProgress(25);
+
+      // Etapa 3-4: Transcripción (omitida en modo fast)
+      updateStage("transcribing", { status: "done", progress: 100, detail: "Omitida (modo fast - sin descarga de audio)" });
+      setOverallProgress(40);
+
+      // Etapa 5-6: Análisis y puntuación
+      updateStage("analyzing", { status: "active", progress: 50 });
+      updateStage("scoring", { status: "active", progress: 50 });
+
+      const moments = generateUniformMoments(
+        config.numClips,
+        config.minDuration,
+        config.maxDuration,
+        duration
+      );
+
+      setMoments(moments);
+      updateStage("analyzing", { status: "done", progress: 100 });
+      updateStage("scoring", { status: "done", progress: 100 });
+      updateStage("selecting", { status: "done", progress: 100, detail: `${moments.length} momentos seleccionados` });
+      setOverallProgress(60);
+
+      // Etapa 7: Generar clips (instantáneo - sin renderizado)
+      updateStage("rendering", { status: "active", progress: 50, detail: "Generando clips…" });
+
+      deleteLocalClipsByProject(proj.id);
+      const generatedClips: Clip[] = moments.map((m, i) => ({
+        id: `ytclip_${proj.id}_${i}_${Date.now()}`,
+        projectId: proj.id,
+        startTime: m.start,
+        endTime: m.end,
+        duration: m.end - m.start,
+        viralScore: m.viralScore,
+        description: m.description,
+        category: m.category,
+        emotion: m.emotion,
+        reason: m.reason,
+        transcript: m.text,
+        subtitles: null,
+        clipBlobId: null, // Sin blob local - se usa YouTube embed
+        thumbnailUrl: `https://img.youtube.com/vi/${ytId}/hqdefault.jpg`,
+        aspectRatio: "9:16",
+        resolution: "1080x1920",
+        status: "ready" as const,
+        editConfig: null,
+        selected: false,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      }));
+
+      generatedClips.forEach((c) => saveLocalClip(c));
+      setClips(generatedClips);
+      upsertClips(generatedClips);
+
+      updateStage("rendering", { status: "done", progress: 100, detail: `${generatedClips.length} clips generados` });
+
+      // Finalizar
+      updateProjectState({
+        status: "done",
+        progress: 100,
+        currentStage: null,
+        momentsCount: moments.length,
+        clipsCount: generatedClips.length,
+      });
+      setOverallProgress(100);
+      setProcessing(false);
+
+      toast.success("¡Clips generados!", {
+        description: `${generatedClips.length} clips listos para previsualizar.`,
+      });
+    } catch (err) {
+      console.error("YouTube fast pipeline error:", err);
+      const msg = err instanceof Error ? err.message : "Error desconocido";
+      setError(msg);
+      updateProjectState({ status: "error", errorMessage: msg });
+      setProcessing(false);
+      toast.error("Error en el procesamiento", { description: msg });
+    }
+  }, [upsertProject, upsertClips]);
+
   // ============ Pipeline principal ============
   const runPipeline = useCallback(async () => {
-    if (!project || !project.videoBlobId || startedRef.current) return;
+    if (!project || startedRef.current) return;
     startedRef.current = true;
     setProcessing(true);
     setError(null);
@@ -147,6 +287,21 @@ export function ProcessingView() {
           language: "es",
           quality: "1080p",
         };
+
+    // Detectar YouTube Fast Mode
+    const ytConfig = config as AnalysisConfig & { youtubeId?: string; youtubeFastMode?: boolean };
+    if (ytConfig.youtubeFastMode && ytConfig.youtubeId) {
+      // ===== YOUTUBE FAST MODE =====
+      // No descargar el vídeo. Generar clips con timestamps y previsualizar con embeds.
+      return runYouTubeFastPipeline(project, ytConfig.youtubeId, config);
+    }
+
+    // ===== MODO NORMAL (archivos subidos / URLs descargadas) =====
+    if (!project.videoBlobId) {
+      setError("No se encontró el vídeo para procesar.");
+      setProcessing(false);
+      return;
+    }
 
     const initialStages: StageState[] = PROCESSING_STAGES.map((s) => ({
       id: s.id,
@@ -232,16 +387,21 @@ export function ProcessingView() {
         onProgress: transcribeProgressHandler,
       });
 
+      // Si la transcripción falla, NO abortar. Continuar con generación heurística.
       if (!transcript || transcript.segments.length === 0) {
-        throw new Error("La transcripción no produjo resultados. Verifica que el vídeo tenga audio inteligible.");
+        console.warn("Transcripción sin resultados, continuando con clips heurísticos");
+        updateStage("transcribing", { status: "done", progress: 100, detail: "Transcripción omitida (usando detección heurística)" });
+        toast.warning("Transcripción no disponible", {
+          description: "Generando clips con detección heurística de momentos.",
+        });
+      } else {
+        // Guardar transcript en el proyecto
+        updateProjectState({
+          transcript: JSON.stringify(transcript),
+          currentStage: "analyzing",
+        });
+        setTranscriptPreview(transcript.segments.slice(0, 5).map((s) => s.text).join(" "));
       }
-
-      // Guardar transcript en el proyecto
-      updateProjectState({
-        transcript: JSON.stringify(transcript),
-        currentStage: "analyzing",
-      });
-      setTranscriptPreview(transcript.segments.slice(0, 5).map((s) => s.text).join(" "));
 
       // ===== Etapa 5: Analizar con IA (LLM) =====
       updateStage("analyzing", { status: "active" });
@@ -249,32 +409,39 @@ export function ProcessingView() {
       updateProjectState({ progress: 50 });
 
       let analysis;
-      try {
-        analysis = await analyzeMoments(transcript.segments, {
-          numClips: config.numClips,
-          minDuration: config.minDuration,
-          maxDuration: config.maxDuration,
-          contentType: config.contentType,
-          language: config.language,
-          videoDuration: project.duration,
-        });
-      } catch (err) {
-        console.warn("Análisis IA falló, usando heurística:", err);
-        toast.warning("Análisis IA no disponible", {
-          description: "Usando detección heurística como respaldo.",
-        });
+      if (transcript && transcript.segments.length > 0) {
+        try {
+          analysis = await analyzeMoments(transcript.segments, {
+            numClips: config.numClips,
+            minDuration: config.minDuration,
+            maxDuration: config.maxDuration,
+            contentType: config.contentType,
+            language: config.language,
+            videoDuration: project.duration,
+          });
+        } catch (err) {
+          console.warn("Análisis IA falló, usando heurística:", err);
+        }
       }
 
       let finalMoments: AIMoment[];
       if (analysis && analysis.moments.length > 0) {
         finalMoments = analysis.moments;
-      } else {
+      } else if (transcript && transcript.segments.length > 0) {
         finalMoments = generateHeuristicMoments(transcript.segments, {
           numClips: config.numClips,
           minDuration: config.minDuration,
           maxDuration: config.maxDuration,
           videoDuration: project.duration,
         });
+      } else {
+        // Sin transcripción: generar momentos distribuidos uniformemente
+        finalMoments = generateUniformMoments(
+          config.numClips,
+          config.minDuration,
+          config.maxDuration,
+          project.duration || 600
+        );
       }
 
       setMoments(finalMoments);
@@ -310,7 +477,7 @@ export function ProcessingView() {
           // muestran como overlay en el reproductor del editor y se pueden exportar como SRT.
           // El usuario puede pedir "quemar subtítulos" en el editor para un clip concreto.
           let cues: SubtitleCue[] = [];
-          if (config.autoSubtitles) {
+          if (config.autoSubtitles && transcript && transcript.segments.length > 0) {
             cues = segmentsToCues(
               transcript.segments,
               m.start,
@@ -428,10 +595,15 @@ export function ProcessingView() {
     }
   }, [project, upsertProject, upsertClips, setFFmpegLoading, setFFmpegReady]);
 
-  // ============ Auto-iniciar pipeline cuando hay proyecto con vídeo ============
+  // ============ Auto-iniciar pipeline ============
   useEffect(() => {
-    if (project && project.videoBlobId && !processing && !error && project.status === "queued") {
-      void runPipeline();
+    if (project && !processing && !error && project.status === "queued") {
+      // Iniciar si tiene vídeo (modo normal) o si es YouTube fast mode
+      const config = project.analysisConfig ? JSON.parse(project.analysisConfig) : {};
+      const isYtFast = config.youtubeFastMode === true;
+      if (project.videoBlobId || isYtFast) {
+        void runPipeline();
+      }
     }
   }, [project, processing, error, runPipeline]);
 

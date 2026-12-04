@@ -644,6 +644,7 @@ export function EditorView() {
           <Card className="border-border bg-card/50 rounded-xl">
             <CardContent className="p-4">
               <div className="relative mx-auto aspect-[9/16] max-h-[80vh] w-full max-w-[420px] overflow-hidden rounded-xl bg-black">
+                {/* Contenedor con efectos de zoom/shake para YouTube */}
                 {clipURL ? (
                   <video
                     src={clipURL}
@@ -653,13 +654,27 @@ export function EditorView() {
                     className="h-full w-full object-contain"
                   />
                 ) : youtubeId && clip ? (
-                  <iframe
-                    src={`https://www.youtube-nocookie.com/embed/${youtubeId}?start=${Math.floor(clip.startTime)}&end=${Math.ceil(clip.endTime)}&rel=0&modestbranding=1&playsinline=1&autoplay=0`}
-                    title="Previsualización del clip"
-                    className="absolute inset-0 h-full w-full"
-                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                    allowFullScreen
-                  />
+                  <div
+                    className="h-full w-full transition-transform duration-300"
+                    style={{
+                      transform: viralEffects?.effects?.some((e: any) => e.type === "zoom-punch-in")
+                        ? "scale(1.15)"
+                        : viralEffects?.effects?.some((e: any) => e.type === "zoom-shake")
+                          ? "scale(1.2)"
+                          : "scale(1)",
+                      animation: viralEffects?.effects?.some((e: any) => e.type === "zoom-shake")
+                        ? "shake 0.3s infinite"
+                        : "none",
+                    }}
+                  >
+                    <iframe
+                      src={`https://www.youtube-nocookie.com/embed/${youtubeId}?start=${Math.floor(clip.startTime)}&end=${Math.ceil(clip.endTime)}&rel=0&modestbranding=1&playsinline=1&autoplay=0&controls=1`}
+                      title="Previsualización del clip"
+                      className="absolute inset-0 h-full w-full"
+                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                      allowFullScreen
+                    />
+                  </div>
                 ) : (
                   <div className="flex h-full w-full items-center justify-center">
                     <div className="text-center text-muted-foreground">
@@ -686,20 +701,59 @@ export function EditorView() {
 
                 {/* Overlay de efectos virales */}
                 {viralEffects && viralEffects.effects && (
-                  <div className="pointer-events-none absolute inset-0 z-5">
+                  <div className="pointer-events-none absolute inset-0 z-10">
+                    {/* Flash de color */}
+                    {viralEffects.effects
+                      .filter((e: any) => e.type === "color-flash")
+                      .map((e: any, idx: number) => (
+                        <div
+                          key={`flash-${idx}`}
+                          className="absolute inset-0 animate-color-flash"
+                          style={{ backgroundColor: e.data?.color || "#FF4500" }}
+                        />
+                      ))}
+
                     {/* Hook text en la parte superior */}
                     {viralEffects.effects
                       .filter((e: any) => e.type === "hook-text")
                       .map((e: any, idx: number) => (
                         <div
                           key={`hook-${idx}`}
-                          className="absolute left-1/2 top-[15%] -translate-x-1/2 animate-pulse"
+                          className="absolute left-1/2 top-[12%] -translate-x-1/2 animate-pop-in"
                         >
-                          <span className="rounded-lg bg-red-600 px-3 py-1 text-sm font-black text-white shadow-lg">
+                          <span
+                            className="rounded-lg bg-red-600 px-3 py-1.5 text-base font-black uppercase tracking-wide text-white shadow-lg"
+                            style={{ textShadow: "2px 2px 4px rgba(0,0,0,0.8)" }}
+                          >
                             {e.data?.text}
                           </span>
                         </div>
                       ))}
+
+                    {/* Subtítulos animados (overlay estilo TikTok) */}
+                    {viralEffects.effects
+                      .filter((e: any) => e.type === "subtitle-highlight")
+                      .map((e: any, idx: number) => {
+                        const subStyle = viralEffects.subtitleStyle || {};
+                        const pos = subStyle.position === "bottom" ? "bottom-[15%]" : subStyle.position === "top" ? "top-[25%]" : "top-[45%]";
+                        return (
+                          <div
+                            key={`sub-${idx}`}
+                            className={`absolute left-1/2 -translate-x-1/2 ${pos} w-[90%] text-center`}
+                          >
+                            <span
+                              className="inline-block rounded-md bg-black/70 px-3 py-1.5 font-bold uppercase text-white"
+                              style={{
+                                fontSize: `${subStyle.fontSize ? subStyle.fontSize / 2 : 22}px`,
+                                fontWeight: subStyle.fontWeight || 800,
+                                textShadow: "2px 2px 4px rgba(0,0,0,0.9)",
+                              }}
+                            >
+                              {clip?.description || "Momento viral"}
+                            </span>
+                          </div>
+                        );
+                      })}
 
                     {/* Emoji pop */}
                     {viralEffects.effects
@@ -707,9 +761,24 @@ export function EditorView() {
                       .map((e: any, idx: number) => (
                         <div
                           key={`emoji-${idx}`}
-                          className="absolute bottom-[20%] right-[10%] text-4xl animate-bounce"
+                          className="absolute bottom-[25%] right-[12%] text-5xl animate-bounce"
+                          style={{ filter: "drop-shadow(2px 2px 4px rgba(0,0,0,0.5))" }}
                         >
                           {e.data?.emoji}
+                        </div>
+                      ))}
+
+                    {/* Bounce text */}
+                    {viralEffects.effects
+                      .filter((e: any) => e.type === "bounce-text")
+                      .map((e: any, idx: number) => (
+                        <div
+                          key={`bounce-${idx}`}
+                          className="absolute left-1/2 top-[35%] -translate-x-1/2 animate-bounce"
+                        >
+                          <span className="rounded-lg bg-violet-600 px-3 py-1.5 text-sm font-bold text-white shadow-lg">
+                            {e.data?.text}
+                          </span>
                         </div>
                       ))}
 
@@ -719,25 +788,31 @@ export function EditorView() {
                       .map((e: any, idx: number) => (
                         <div
                           key={`prog-${idx}`}
-                          className="absolute bottom-0 left-0 right-0 h-1 bg-black/50"
+                          className="absolute bottom-0 left-0 right-0 h-1.5 bg-black/50"
                         >
                           <div className="h-full bg-gradient-to-r from-violet-500 to-blue-500" style={{ width: "35%" }} />
                         </div>
                       ))}
 
-                    {/* Indicador de efectos activos */}
+                    {/* Indicadores de efectos activos */}
                     <div className="absolute bottom-2 left-2 flex gap-1">
                       {viralEffects.effects.some((e: any) => e.type === "zoom-punch-in") && (
-                        <span className="rounded bg-violet-600/80 px-1.5 py-0.5 text-[9px] font-bold text-white">ZOOM</span>
+                        <span className="rounded bg-violet-600/90 px-1.5 py-0.5 text-[9px] font-bold text-white">ZOOM</span>
+                      )}
+                      {viralEffects.effects.some((e: any) => e.type === "zoom-shake") && (
+                        <span className="rounded bg-red-600/90 px-1.5 py-0.5 text-[9px] font-bold text-white">SHAKE</span>
                       )}
                       {viralEffects.effects.some((e: any) => e.type === "subtitle-highlight") && (
-                        <span className="rounded bg-blue-600/80 px-1.5 py-0.5 text-[9px] font-bold text-white">SUBS</span>
+                        <span className="rounded bg-blue-600/90 px-1.5 py-0.5 text-[9px] font-bold text-white">SUBS</span>
                       )}
                       {viralEffects.effects.some((e: any) => e.type === "color-flash") && (
-                        <span className="rounded bg-orange-600/80 px-1.5 py-0.5 text-[9px] font-bold text-white">FLASH</span>
+                        <span className="rounded bg-orange-600/90 px-1.5 py-0.5 text-[9px] font-bold text-white">FLASH</span>
                       )}
                       {viralEffects.effects.some((e: any) => e.type === "speed-ramp") && (
-                        <span className="rounded bg-green-600/80 px-1.5 py-0.5 text-[9px] font-bold text-white">SPEED</span>
+                        <span className="rounded bg-green-600/90 px-1.5 py-0.5 text-[9px] font-bold text-white">SPEED</span>
+                      )}
+                      {viralEffects.effects.some((e: any) => e.type === "freeze-zoom") && (
+                        <span className="rounded bg-cyan-600/90 px-1.5 py-0.5 text-[9px] font-bold text-white">FREEZE</span>
                       )}
                     </div>
                   </div>

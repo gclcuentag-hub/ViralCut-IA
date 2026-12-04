@@ -210,9 +210,64 @@ export function NewProjectView() {
         // Navegar a la vista de procesamiento
         navigate("processing", { projectId: project.id });
       } else if (tab === "url" && url && platformInfo?.valid) {
-        // === DESCARGA Y RECORTE REAL (todos los orígenes, incluido YouTube) ===
-        // Se descarga el vídeo y se recortan clips reales con ffmpeg.wasm.
-        // Los clips tendrán subtítulos, efectos de retención y se podrán descargar.
+        // === YouTube Fast Mode ===
+        // Para YouTube: NO descargar el vídeo. Generar clips con timestamps,
+        // efectos virales y subtítulos. Se previsualiza con embeds de YouTube.
+        if (isYouTube) {
+          const ytId = extractYouTubeId(url);
+          if (ytId) {
+            const config: AnalysisConfig = {
+              contentType,
+              numClips,
+              minDuration,
+              maxDuration,
+              outputFormat: "9:16",
+              prioritize: [],
+              autoSubtitles,
+              subtitleStyle,
+              language,
+              quality,
+            };
+
+            // Obtener metadata de YouTube vía oEmbed (título, miniatura)
+            let ytTitle = url.slice(0, 60);
+            let ytThumb = youtubeThumbnail(ytId, "max");
+            try {
+              const meta = await fetchYouTubeMetadata(url);
+              if (meta) {
+                ytTitle = meta.title;
+                ytThumb = meta.thumbnail;
+              }
+            } catch {
+              // no fatal
+            }
+
+            const project = createLocalProject({
+              title: ytTitle,
+              sourceType: "url",
+              sourceUrl: url,
+              platform: "youtube",
+              thumbnailUrl: ytThumb,
+              duration: 0, // se obtendrá en el cliente via YouTube IFrame API
+              status: "queued",
+              progress: 0,
+              currentStage: "importing",
+              analysisConfig: JSON.stringify({ ...config, youtubeId: ytId, youtubeFastMode: true }),
+              contentType,
+              language,
+            });
+
+            upsertProject(project);
+            toast.success("Vídeo de YouTube importado", {
+              description: "Generando clips con efectos virales…",
+            });
+            navigate("processing", { projectId: project.id });
+            return;
+          }
+        }
+
+        // === DESCARGA Y RECORTE REAL (no YouTube) ===
+        // Para Twitch/Kick/enlaces directos: descargar al navegador.
         const videoBlobId = `vid_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
         const downloadProgress = { ratio: 0, message: "" };
         let downloadToastId: string | number | undefined;

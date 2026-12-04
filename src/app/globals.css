@@ -197,4 +197,28 @@
     animation: audio-wave 1s ease-in-out infinite;
     transform-origin: center;
   }
+  /* Animación de shake para efectos virales (zoom-shake) */
+  @keyframes shake {
+    0%, 100% { transform: scale(1.2) translate(0, 0); }
+    25% { transform: scale(1.2) translate(-2px, 1px); }
+    50% { transform: scale(1.2) translate(2px, -1px); }
+    75% { transform: scale(1.2) translate(-1px, -2px); }
+  }
+  /* Animación de pop para hook text */
+  @keyframes pop-in {
+    0% { transform: scale(0.5); opacity: 0; }
+    50% { transform: scale(1.1); }
+    100% { transform: scale(1); opacity: 1; }
+  }
+  .animate-pop-in {
+    animation: pop-in 0.4s ease-out;
+  }
+  /* Flash de color para efectos virales */
+  @keyframes color-flash {
+    0%, 100% { opacity: 0; }
+    50% { opacity: 0.4; }
+  }
+  .animate-color-flash {
+    animation: color-flash 0.3s ease-in-out;
+  }
 }

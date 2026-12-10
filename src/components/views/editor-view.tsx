@@ -43,6 +43,7 @@ import { loadFFmpeg, renderFullClip } from "@/lib/ffmpeg-wasm";
 import { cuesToASS, cuesToSRT, segmentsToCues } from "@/lib/subtitles";
 import { downloadBlob, safeFilename } from "@/lib/media";
 import { EmptyState, ViralScoreBadge } from "@/components/shared";
+import { YouTubeClipPlayer } from "@/components/youtube-clip-player";
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -644,7 +645,7 @@ export function EditorView() {
           <Card className="border-border bg-card/50 rounded-xl">
             <CardContent className="p-4">
               <div className="relative mx-auto aspect-[9/16] max-h-[80vh] w-full max-w-[420px] overflow-hidden rounded-xl bg-black">
-                {/* Contenedor con efectos de zoom/shake para YouTube */}
+                {/* Reproductor: vídeo local recortado O YouTube controlado (solo clip) */}
                 {clipURL ? (
                   <video
                     src={clipURL}
@@ -654,26 +655,17 @@ export function EditorView() {
                     className="h-full w-full object-contain"
                   />
                 ) : youtubeId && clip ? (
-                  <div
-                    className="h-full w-full overflow-hidden"
-                    style={{
-                      transform: viralEffects?.effects?.some((e: any) => e.type === "zoom-punch-in")
-                        ? "scale(1.15)"
-                        : viralEffects?.effects?.some((e: any) => e.type === "zoom-shake")
-                          ? "scale(1.2)"
-                          : "scale(1)",
-                      animation: viralEffects?.effects?.some((e: any) => e.type === "zoom-shake")
-                        ? "shake 0.3s infinite"
-                        : "none",
-                    }}
-                  >
-                    <iframe
-                      src={`https://www.youtube-nocookie.com/embed/${youtubeId}?start=${Math.floor(clip.startTime)}&end=${Math.ceil(clip.endTime)}&rel=0&modestbranding=1&playsinline=1&autoplay=0&controls=1&disablekb=1&iv_load_policy=3&fs=0`}
-                      title="Clip de YouTube"
-                      className="absolute inset-0 h-full w-full"
-                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                    />
-                  </div>
+                  <YouTubeClipPlayer
+                    videoId={youtubeId}
+                    startTime={clip.startTime}
+                    endTime={clip.endTime}
+                    className="h-full w-full"
+                    zoomScale={
+                      viralEffects?.effects?.some((e: any) => e.type === "zoom-punch-in") ? 1.15 :
+                      viralEffects?.effects?.some((e: any) => e.type === "zoom-shake") ? 1.2 : 1
+                    }
+                    shakeAnimation={viralEffects?.effects?.some((e: any) => e.type === "zoom-shake")}
+                  />
                 ) : (
                   <div className="flex h-full w-full items-center justify-center">
                     <div className="text-center text-muted-foreground">

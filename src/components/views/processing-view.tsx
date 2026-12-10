@@ -162,7 +162,7 @@ export function ProcessingView() {
       updateStage("extracting-audio", { status: "active", progress: 20, detail: "Descargando vídeo de YouTube…" });
       setOverallProgress(10);
 
-      const { downloadVideoFromUrl } = await import("@/lib/downloader");
+      const { downloadYouTubeVideo } = await import("@/lib/yt-downloader");
       const { saveVideoBlob } = await import("@/lib/idb-storage");
       const { loadFFmpeg, getVideoMetadata } = await import("@/lib/ffmpeg-wasm");
 
@@ -171,13 +171,13 @@ export function ProcessingView() {
       let videoBlobId: string | null = null;
 
       try {
-        const result = await downloadVideoFromUrl(proj.sourceUrl!, {
+        const result = await downloadYouTubeVideo(proj.sourceUrl!, {
           quality: 720,
           onProgress: (p) => {
             const pct = Math.round(p.ratio * 100);
             updateStage("extracting-audio", {
               progress: 20 + pct * 0.6,
-              detail: `Descargando… ${pct}%`,
+              detail: p.message || `Descargando… ${pct}%`,
             });
             setOverallProgress(10 + pct * 0.3);
           },
@@ -195,11 +195,21 @@ export function ProcessingView() {
       }
 
       if (!videoBlob) {
-        // Fallback: usar embed de YouTube si la descarga falla
-        updateStage("extracting-audio", { status: "done", progress: 100, detail: "Usando modo embed (descarga no disponible)" });
+        // La descarga automática falló — YouTube bloquea servidores cloud.
+        // Pero NO abortamos: generamos clips con el reproductor controlado de YouTube.
+        // El YouTubeClipPlayer bloquea el seeking fuera del rango del clip.
+        updateStage("extracting-audio", { status: "done", progress: 100, detail: "Usando reproductor controlado de YouTube" });
         duration = proj.duration || 600;
         setOverallProgress(30);
-      } else {
+
+        toast.info("Descarga automática no disponible", {
+          description: "Los clips se previsualizarán con un reproductor controlado que solo reproduce el fragmento del clip.",
+          duration: 6000,
+        });
+      }
+
+      // Si la descarga funcionó, obtener duración y cargar ffmpeg
+      if (videoBlob) {
         // Obtener duración real del blob si no la tenemos
         if (!duration) {
           try {

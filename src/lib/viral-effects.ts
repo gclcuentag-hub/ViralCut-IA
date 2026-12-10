@@ -141,8 +141,8 @@ export function generateViralEffects(opts: {
     if (keyword) {
       effects.push({
         type: "subtitle-highlight",
-        start: 0.5,
-        duration: clipDuration * 0.6,
+        start: Math.max(0.5, clipDuration * 0.15),
+        duration: Math.min(2.5, clipDuration * 0.25), // máximo 2.5s, no todo el clip
         intensity: 0.9,
         data: { highlightedWord: keyword },
       });

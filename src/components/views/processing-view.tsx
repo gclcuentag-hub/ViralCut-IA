@@ -704,7 +704,19 @@ export function ProcessingView() {
               thumbUrl = await blobToDataURL(result.thumbnailBlob);
             } catch (e) {
               console.warn(`[ViralCut] No se pudo convertir miniatura a dataURL:`, e);
-              thumbUrl = null;
+            }
+          }
+
+          // Fallback: generar miniatura con <video> + canvas si ffmpeg no la generó
+          if (!thumbUrl && videoBlob) {
+            try {
+              const { generateThumbnail } = await import("@/lib/ffmpeg-wasm");
+              const thumbBlob = await generateThumbnail(videoBlob, m.start + 1, 480);
+              if (thumbBlob) {
+                thumbUrl = await blobToDataURL(thumbBlob);
+              }
+            } catch (e) {
+              console.warn(`[ViralCut] Fallback thumbnail falló:`, e);
             }
           }
 

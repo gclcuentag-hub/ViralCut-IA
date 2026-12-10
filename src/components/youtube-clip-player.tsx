@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, useCallback } from "react";
-import { Play, Pause, RotateCcw } from "lucide-react";
+import { Play, Pause } from "lucide-react";
 
 declare global {
   interface Window {
@@ -17,24 +17,21 @@ const apiWaiters: Array<() => void> = [];
 function loadYouTubeAPI(): Promise<void> {
   if (apiLoaded) return Promise.resolve();
   return new Promise((resolve) => {
+    apiWaiters.push(resolve);
     if (!apiLoading) {
       apiLoading = true;
       const tag = document.createElement("script");
       tag.src = "https://www.youtube.com/iframe_api";
-      const firstScriptTag = document.getElementsByTagName("script")[0];
-      firstScriptTag.parentNode?.insertBefore(tag, firstScriptTag);
+      document.head.appendChild(tag);
 
+      const prevReady = window.onYouTubeIframeAPIReady;
       window.onYouTubeIframeAPIReady = () => {
         apiLoaded = true;
+        if (prevReady) prevReady();
         apiWaiters.forEach((w) => w());
         apiWaiters.length = 0;
       };
-    } else {
-      // Already loading, wait
-      apiWaiters.push(resolve);
-      return;
     }
-    apiWaiters.push(resolve);
   });
 }
 
@@ -43,20 +40,18 @@ interface YouTubeClipPlayerProps {
   startTime: number;
   endTime: number;
   className?: string;
-  /** Efectos visuales a aplicar (zoom, etc.) */
   zoomScale?: number;
   shakeAnimation?: boolean;
+  onClipTimeUpdate?: (clipTime: number) => void;
+  onPlayStateChange?: (isPlaying: boolean) => void;
 }
 
 /**
- * Reproductor de YouTube controlado que SOLO reproduce el fragmento
- * entre startTime y endTime. Bloquea el seeking fuera del rango del clip.
- *
- * - Oculta los controles nativos de YouTube (controls=0)
- * - Monitoriza el tiempo continuamente
- * - Si el tiempo pasa de endTime, pausa y reinicia al inicio del clip
- * - Si el tiempo va antes de startTime, salta a startTime
- * - Proporciona controles propios (play/pausa/reiniciar)
+ * Reproductor de YouTube que SOLO reproduce el fragmento entre startTime y endTime.
+ * - Sin controles nativos (controls=0)
+ * - Overlay que bloquea toda interacción con el iframe
+ * - Monitor que fuerza el tiempo de vuelta al rango del clip
+ * - Controles propios simples (play/pausa)
  */
 export function YouTubeClipPlayer({
   videoId,
@@ -65,39 +60,41 @@ export function YouTubeClipPlayer({
   className,
   zoomScale = 1,
   shakeAnimation = false,
+  onClipTimeUpdate,
+  onPlayStateChange,
 }: YouTubeClipPlayerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const playerRef = useRef<any>(null);
   const monitorRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const [isReady, setIsReady] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
-  const [currentTime, setCurrentTime] = useState(startTime);
+  const [progress, setProgress] = useState(0); // 0..1 dentro del clip
 
-  // Crear el player cuando el componente se monta
+  const clipDuration = endTime - startTime;
+
+  // Crear el player
   useEffect(() => {
     let mounted = true;
-    let createdPlayer: any = null;
 
     loadYouTubeAPI().then(() => {
       if (!mounted || !containerRef.current) return;
 
-      // Crear un div para el player
-      const playerDiv = document.createElement("div");
-      playerDiv.style.width = "100%";
-      playerDiv.style.height = "100%";
+      const div = document.createElement("div");
+      div.style.width = "100%";
+      div.style.height = "100%";
       containerRef.current.innerHTML = "";
-      containerRef.current.appendChild(playerDiv);
+      containerRef.current.appendChild(div);
 
-      createdPlayer = new window.YT.Player(playerDiv, {
+      const player = new window.YT.Player(div, {
         videoId,
         playerVars: {
           rel: 0,
           modestbranding: 1,
           playsinline: 1,
-          controls: 0, // Sin controles nativos
-          disablekb: 1, // Sin teclado
+          controls: 0,
+          disablekb: 1,
           iv_load_policy: 3,
-          fs: 0, // Sin pantalla completa
+          fs: 0,
           start: Math.floor(startTime),
           end: Math.ceil(endTime),
           autoplay: 0,
@@ -106,7 +103,6 @@ export function YouTubeClipPlayer({
           onReady: (e: any) => {
             if (!mounted) return;
             setIsReady(true);
-            // Posicionar al inicio del clip
             e.target.seekTo(startTime, true);
             e.target.pauseVideo();
           },
@@ -115,23 +111,22 @@ export function YouTubeClipPlayer({
             const YT = window.YT;
             if (e.data === YT.PlayerState.PLAYING) {
               setIsPlaying(true);
+              onPlayStateChange?.(true);
             } else if (e.data === YT.PlayerState.PAUSED) {
               setIsPlaying(false);
+              onPlayStateChange?.(false);
             } else if (e.data === YT.PlayerState.ENDED) {
-              // Si termina (llegó al end), reiniciar al inicio del clip
               e.target.seekTo(startTime, true);
               e.target.pauseVideo();
               setIsPlaying(false);
+              onPlayStateChange?.(false);
+              setProgress(0);
             }
-          },
-          onError: () => {
-            if (!mounted) return;
-            setIsReady(false);
           },
         },
       });
 
-      playerRef.current = createdPlayer;
+      playerRef.current = player;
     });
 
     return () => {
@@ -140,18 +135,18 @@ export function YouTubeClipPlayer({
         clearInterval(monitorRef.current);
         monitorRef.current = null;
       }
-      if (createdPlayer) {
+      if (playerRef.current) {
         try {
-          createdPlayer.destroy();
+          playerRef.current.destroy();
         } catch {
           // ignore
         }
+        playerRef.current = null;
       }
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [videoId, startTime, endTime]);
 
-  // Monitorizar el tiempo continuamente para bloquear seeking
+  // Monitor: bloquear seeking fuera del rango del clip
   useEffect(() => {
     if (!isReady) return;
 
@@ -162,21 +157,27 @@ export function YouTubeClipPlayer({
       try {
         const t = player.getCurrentTime();
 
-        // Si el tiempo está fuera del rango del clip, forzar de vuelta
-        if (t < startTime - 0.5) {
+        if (t < startTime - 1) {
+          // Seeking antes del clip: forzar al inicio
           player.seekTo(startTime, true);
-        } else if (t >= endTime) {
+        } else if (t >= endTime - 0.3) {
           // Llegó al final del clip: pausar y reiniciar
           player.pauseVideo();
           player.seekTo(startTime, true);
           setIsPlaying(false);
+          onPlayStateChange?.(false);
+          setProgress(0);
         } else {
-          setCurrentTime(t);
+          // Dentro del rango: actualizar progreso
+          const clipTime = t - startTime;
+          const pct = Math.max(0, Math.min(1, clipTime / clipDuration));
+          setProgress(pct);
+          onClipTimeUpdate?.(clipTime);
         }
       } catch {
-        // player not ready
+        // ignore
       }
-    }, 200); // cada 200ms
+    }, 150);
 
     return () => {
       if (monitorRef.current) {
@@ -184,50 +185,30 @@ export function YouTubeClipPlayer({
         monitorRef.current = null;
       }
     };
-  }, [isReady, startTime, endTime]);
+  }, [isReady, startTime, endTime, clipDuration, onClipTimeUpdate, onPlayStateChange]);
 
-  // Controles
-  const handlePlayPause = useCallback(() => {
+  const togglePlay = useCallback(() => {
     const player = playerRef.current;
     if (!player || !isReady) return;
 
     try {
-      const state = player.getPlayerState();
-      const YT = window.YT;
-      if (state === YT.PlayerState.PLAYING) {
+      const t = player.getCurrentTime();
+      if (t < startTime || t >= endTime - 0.3) {
+        player.seekTo(startTime, true);
+      }
+      if (isPlaying) {
         player.pauseVideo();
       } else {
-        // Verificar que estamos dentro del rango
-        const t = player.getCurrentTime();
-        if (t < startTime || t >= endTime) {
-          player.seekTo(startTime, true);
-        }
         player.playVideo();
       }
     } catch {
       // ignore
     }
-  }, [isReady, startTime, endTime]);
-
-  const handleRestart = useCallback(() => {
-    const player = playerRef.current;
-    if (!player || !isReady) return;
-    try {
-      player.seekTo(startTime, true);
-      player.playVideo();
-    } catch {
-      // ignore
-    }
-  }, [isReady, startTime]);
-
-  const clipDuration = endTime - startTime;
-  const progressInClip = isReady
-    ? Math.max(0, Math.min(1, (currentTime - startTime) / clipDuration))
-    : 0;
+  }, [isReady, isPlaying, startTime, endTime]);
 
   return (
-    <div className={className} style={{ position: "relative", overflow: "hidden" }}>
-      {/* Contenedor del player con zoom/shake */}
+    <div className={className} style={{ position: "relative", overflow: "hidden", background: "#000" }}>
+      {/* Contenedor del player con zoom */}
       <div
         style={{
           width: "100%",
@@ -235,22 +216,49 @@ export function YouTubeClipPlayer({
           transform: `scale(${zoomScale})`,
           animation: shakeAnimation ? "shake 0.3s infinite" : "none",
           transition: "transform 0.3s ease",
+          pointerEvents: "none", // Bloquear interacción con el iframe
         }}
       >
         <div ref={containerRef} style={{ width: "100%", height: "100%" }} />
       </div>
 
-      {/* Overlay para bloquear interacción directa con el iframe de YouTube */}
+      {/* Overlay que bloquea TODA interacción */}
       <div
         style={{
           position: "absolute",
           inset: 0,
-          zIndex: 5,
-          pointerEvents: "all",
+          zIndex: 10,
+          background: "transparent",
         }}
       />
 
-      {/* Controles propios (play/pausa/reiniciar) */}
+      {/* Botón play/pausa centrado (solo cuando está pausado) */}
+      {!isPlaying && isReady && (
+        <button
+          onClick={togglePlay}
+          style={{
+            position: "absolute",
+            top: "50%",
+            left: "50%",
+            transform: "translate(-50%, -50%)",
+            zIndex: 20,
+            background: "rgba(168, 85, 247, 0.9)",
+            border: "none",
+            borderRadius: "50%",
+            width: "56px",
+            height: "56px",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            cursor: "pointer",
+          }}
+          aria-label="Reproducir clip"
+        >
+          <Play className="h-6 w-6 translate-x-0.5 fill-white text-white" />
+        </button>
+      )}
+
+      {/* Barra de progreso del clip (no del vídeo completo) */}
       {isReady && (
         <div
           style={{
@@ -260,91 +268,64 @@ export function YouTubeClipPlayer({
             right: 0,
             zIndex: 20,
             padding: "8px 12px",
-            background: "linear-gradient(transparent, rgba(0,0,0,0.8))",
+            background: "linear-gradient(transparent, rgba(0,0,0,0.7))",
             display: "flex",
             alignItems: "center",
             gap: "8px",
           }}
         >
           <button
-            onClick={handlePlayPause}
+            onClick={togglePlay}
             style={{
-              background: "rgba(168, 85, 247, 0.9)",
+              background: "none",
               border: "none",
-              borderRadius: "50%",
-              width: "36px",
-              height: "36px",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
               cursor: "pointer",
               color: "white",
+              padding: 0,
             }}
             aria-label={isPlaying ? "Pausar" : "Reproducir"}
           >
             {isPlaying ? (
-              <Pause className="h-4 w-4 fill-white" />
+              <Pause className="h-5 w-5 fill-white" />
             ) : (
-              <Play className="h-4 w-4 translate-x-px fill-white" />
+              <Play className="h-5 w-5 translate-x-0.5 fill-white" />
             )}
           </button>
 
-          <button
-            onClick={handleRestart}
-            style={{
-              background: "rgba(0,0,0,0.5)",
-              border: "none",
-              borderRadius: "50%",
-              width: "32px",
-              height: "32px",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              cursor: "pointer",
-              color: "white",
-            }}
-            aria-label="Reiniciar clip"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-          </button>
-
-          {/* Barra de progreso del clip (no del vídeo completo) */}
           <div
             style={{
               flex: 1,
               height: "4px",
-              background: "rgba(255,255,255,0.3)",
+              background: "rgba(255,255,255,0.2)",
               borderRadius: "2px",
               overflow: "hidden",
             }}
           >
             <div
               style={{
-                width: `${progressInClip * 100}%`,
+                width: `${progress * 100}%`,
                 height: "100%",
                 background: "linear-gradient(90deg, #a855f7, #3b82f6)",
                 borderRadius: "2px",
-                transition: "width 0.2s linear",
               }}
             />
           </div>
 
-          {/* Tiempo del clip */}
           <span
             style={{
-              color: "white",
+              color: "rgba(255,255,255,0.8)",
               fontSize: "11px",
               fontFamily: "monospace",
-              minWidth: "50px",
+              minWidth: "40px",
               textAlign: "right",
             }}
           >
-            {formatTime(currentTime - startTime)} / {formatTime(clipDuration)}
+            {Math.floor(progress * clipDuration)}s / {Math.ceil(clipDuration)}s
           </span>
         </div>
       )}
 
-      {/* Indicador de carga */}
+      {/* Loading */}
       {!isReady && (
         <div
           style={{
@@ -353,15 +334,15 @@ export function YouTubeClipPlayer({
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
-            background: "rgba(0,0,0,0.5)",
             zIndex: 15,
+            background: "rgba(0,0,0,0.6)",
           }}
         >
           <div
             style={{
-              width: "32px",
-              height: "32px",
-              border: "3px solid rgba(168, 85, 247, 0.3)",
+              width: "36px",
+              height: "36px",
+              border: "3px solid rgba(168, 85, 247, 0.2)",
               borderTopColor: "#a855f7",
               borderRadius: "50%",
               animation: "spin 0.8s linear infinite",
@@ -371,11 +352,4 @@ export function YouTubeClipPlayer({
       )}
     </div>
   );
-}
-
-function formatTime(seconds: number): string {
-  if (seconds < 0) seconds = 0;
-  const m = Math.floor(seconds / 60);
-  const s = Math.floor(seconds % 60);
-  return `${m}:${s.toString().padStart(2, "0")}`;
 }

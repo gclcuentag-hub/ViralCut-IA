@@ -230,6 +230,8 @@ export function EditorView() {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [viralEffects, setViralEffects] = useState<any>(null);
+  const [playbackTime, setPlaybackTime] = useState(0); // tiempo actual del clip (0..duration)
+  const [isPlaying, setIsPlaying] = useState(false);
 
   // Collapsible de subtítulos
   const [textOpen, setTextOpen] = useState(false);
@@ -653,6 +655,12 @@ export function EditorView() {
                     loop
                     playsInline
                     className="h-full w-full object-contain"
+                    onPlay={() => setIsPlaying(true)}
+                    onPause={() => setIsPlaying(false)}
+                    onTimeUpdate={(e) => {
+                      const v = e.currentTarget;
+                      setPlaybackTime(v.currentTime);
+                    }}
                   />
                 ) : youtubeId && clip ? (
                   <YouTubeClipPlayer
@@ -660,11 +668,10 @@ export function EditorView() {
                     startTime={clip.startTime}
                     endTime={clip.endTime}
                     className="h-full w-full"
-                    zoomScale={
-                      viralEffects?.effects?.some((e: any) => e.type === "zoom-punch-in") ? 1.15 :
-                      viralEffects?.effects?.some((e: any) => e.type === "zoom-shake") ? 1.2 : 1
-                    }
-                    shakeAnimation={viralEffects?.effects?.some((e: any) => e.type === "zoom-shake")}
+                    onClipTimeUpdate={(clipTime) => {
+                      setPlaybackTime(clipTime);
+                    }}
+                    onPlayStateChange={(playing) => setIsPlaying(playing)}
                   />
                 ) : (
                   <div className="flex h-full w-full items-center justify-center">
@@ -690,124 +697,106 @@ export function EditorView() {
                   </Badge>
                 </div>
 
-                {/* Overlay de efectos virales */}
-                {viralEffects && viralEffects.effects && (
-                  <div className="pointer-events-none absolute inset-0 z-10">
-                    {/* Flash de color */}
-                    {viralEffects.effects
-                      .filter((e: any) => e.type === "color-flash")
-                      .map((e: any, idx: number) => (
-                        <div
-                          key={`flash-${idx}`}
-                          className="absolute inset-0 animate-color-flash"
-                          style={{ backgroundColor: e.data?.color || "#FF4500" }}
-                        />
-                      ))}
+                {/* Overlay de efectos virales — SOLO en momentos puntuales durante la reproducción */}
+                {viralEffects && viralEffects.effects && clip && isPlaying && (() => {
+                  const t = playbackTime;
+                  const clipDur = clip.duration || (clip.endTime - clip.startTime);
+                  // Helper: ¿estamos dentro del rango del efecto?
+                  const isActive = (e: any) => t >= e.start && t < e.start + e.duration;
 
-                    {/* Hook text en la parte superior */}
-                    {viralEffects.effects
-                      .filter((e: any) => e.type === "hook-text")
-                      .map((e: any, idx: number) => (
-                        <div
-                          key={`hook-${idx}`}
-                          className="absolute left-1/2 top-[12%] -translate-x-1/2 animate-pop-in"
-                        >
-                          <span
-                            className="rounded-lg bg-red-600 px-3 py-1.5 text-base font-black uppercase tracking-wide text-white shadow-lg"
-                            style={{ textShadow: "2px 2px 4px rgba(0,0,0,0.8)" }}
-                          >
-                            {e.data?.text}
-                          </span>
-                        </div>
-                      ))}
-
-                    {/* Subtítulos animados (overlay estilo TikTok) */}
-                    {viralEffects.effects
-                      .filter((e: any) => e.type === "subtitle-highlight")
-                      .map((e: any, idx: number) => {
-                        const subStyle = viralEffects.subtitleStyle || {};
-                        const pos = subStyle.position === "bottom" ? "bottom-[15%]" : subStyle.position === "top" ? "top-[25%]" : "top-[45%]";
-                        return (
+                  return (
+                    <div className="pointer-events-none absolute inset-0 z-10">
+                      {/* Hook text — solo primeros 2.5s */}
+                      {viralEffects.effects
+                        .filter((e: any) => e.type === "hook-text" && isActive(e))
+                        .map((e: any, idx: number) => (
                           <div
-                            key={`sub-${idx}`}
-                            className={`absolute left-1/2 -translate-x-1/2 ${pos} w-[90%] text-center`}
+                            key={`hook-${idx}`}
+                            className="absolute left-1/2 top-[10%] -translate-x-1/2"
+                            style={{ animation: "pop-in 0.4s ease-out" }}
                           >
                             <span
-                              className="inline-block rounded-md bg-black/70 px-3 py-1.5 font-bold uppercase text-white"
-                              style={{
-                                fontSize: `${subStyle.fontSize ? subStyle.fontSize / 2 : 22}px`,
-                                fontWeight: subStyle.fontWeight || 800,
-                                textShadow: "2px 2px 4px rgba(0,0,0,0.9)",
-                              }}
+                              className="rounded-lg bg-red-600/90 px-3 py-1 text-sm font-black uppercase text-white shadow-lg"
+                              style={{ textShadow: "1px 1px 2px rgba(0,0,0,0.8)" }}
                             >
-                              {clip?.description || "Momento viral"}
+                              {e.data?.text}
                             </span>
                           </div>
-                        );
-                      })}
+                        ))}
 
-                    {/* Emoji pop */}
-                    {viralEffects.effects
-                      .filter((e: any) => e.type === "emoji-pop")
-                      .map((e: any, idx: number) => (
-                        <div
-                          key={`emoji-${idx}`}
-                          className="absolute bottom-[25%] right-[12%] text-5xl animate-bounce"
-                          style={{ filter: "drop-shadow(2px 2px 4px rgba(0,0,0,0.5))" }}
-                        >
-                          {e.data?.emoji}
+                      {/* Emoji — solo 1.5s en su momento */}
+                      {viralEffects.effects
+                        .filter((e: any) => e.type === "emoji-pop" && isActive(e))
+                        .map((e: any, idx: number) => (
+                          <div
+                            key={`emoji-${idx}`}
+                            className="absolute bottom-[22%] right-[10%] text-4xl"
+                            style={{ filter: "drop-shadow(2px 2px 3px rgba(0,0,0,0.5))" }}
+                          >
+                            {e.data?.emoji}
+                          </div>
+                        ))}
+
+                      {/* Color flash — solo 0.3s */}
+                      {viralEffects.effects
+                        .filter((e: any) => e.type === "color-flash" && isActive(e))
+                        .map((e: any, idx: number) => (
+                          <div
+                            key={`flash-${idx}`}
+                            className="absolute inset-0"
+                            style={{
+                              backgroundColor: e.data?.color || "#FF4500",
+                              opacity: 0.3,
+                            }}
+                          />
+                        ))}
+
+                      {/* Bounce text — solo 1s en su momento */}
+                      {viralEffects.effects
+                        .filter((e: any) => e.type === "bounce-text" && isActive(e))
+                        .map((e: any, idx: number) => (
+                          <div
+                            key={`bounce-${idx}`}
+                            className="absolute left-1/2 top-[30%] -translate-x-1/2"
+                          >
+                            <span className="rounded-lg bg-violet-600/90 px-2.5 py-1 text-xs font-bold text-white shadow-lg">
+                              {e.data?.text}
+                            </span>
+                          </div>
+                        ))}
+
+                      {/* Subtítulos — solo cuando hay cue activo */}
+                      {viralEffects.effects
+                        .filter((e: any) => e.type === "subtitle-highlight" && isActive(e))
+                        .map((e: any, idx: number) => {
+                          const subStyle = viralEffects.subtitleStyle || {};
+                          return (
+                            <div
+                              key={`sub-${idx}`}
+                              className="absolute bottom-[12%] left-1/2 -translate-x-1/2 w-[85%] text-center"
+                            >
+                              <span
+                                className="inline-block rounded bg-black/75 px-2.5 py-1 text-sm font-bold text-white"
+                                style={{ textShadow: "1px 1px 2px rgba(0,0,0,0.9)" }}
+                              >
+                                {clip.description || ""}
+                              </span>
+                            </div>
+                          );
+                        })}
+
+                      {/* Barra de progreso de retención — sutil, siempre visible */}
+                      {viralEffects.effects.some((e: any) => e.type === "progress-bar") && (
+                        <div className="absolute bottom-0 left-0 right-0 h-1 bg-black/40">
+                          <div
+                            className="h-full bg-gradient-to-r from-violet-500 to-blue-500 transition-all"
+                            style={{ width: `${clipDur > 0 ? (t / clipDur) * 100 : 0}%` }}
+                          />
                         </div>
-                      ))}
-
-                    {/* Bounce text */}
-                    {viralEffects.effects
-                      .filter((e: any) => e.type === "bounce-text")
-                      .map((e: any, idx: number) => (
-                        <div
-                          key={`bounce-${idx}`}
-                          className="absolute left-1/2 top-[35%] -translate-x-1/2 animate-bounce"
-                        >
-                          <span className="rounded-lg bg-violet-600 px-3 py-1.5 text-sm font-bold text-white shadow-lg">
-                            {e.data?.text}
-                          </span>
-                        </div>
-                      ))}
-
-                    {/* Barra de progreso de retención */}
-                    {viralEffects.effects
-                      .filter((e: any) => e.type === "progress-bar")
-                      .map((e: any, idx: number) => (
-                        <div
-                          key={`prog-${idx}`}
-                          className="absolute bottom-0 left-0 right-0 h-1.5 bg-black/50"
-                        >
-                          <div className="h-full bg-gradient-to-r from-violet-500 to-blue-500" style={{ width: "35%" }} />
-                        </div>
-                      ))}
-
-                    {/* Indicadores de efectos activos */}
-                    <div className="absolute bottom-2 left-2 flex gap-1">
-                      {viralEffects.effects.some((e: any) => e.type === "zoom-punch-in") && (
-                        <span className="rounded bg-violet-600/90 px-1.5 py-0.5 text-[9px] font-bold text-white">ZOOM</span>
-                      )}
-                      {viralEffects.effects.some((e: any) => e.type === "zoom-shake") && (
-                        <span className="rounded bg-red-600/90 px-1.5 py-0.5 text-[9px] font-bold text-white">SHAKE</span>
-                      )}
-                      {viralEffects.effects.some((e: any) => e.type === "subtitle-highlight") && (
-                        <span className="rounded bg-blue-600/90 px-1.5 py-0.5 text-[9px] font-bold text-white">SUBS</span>
-                      )}
-                      {viralEffects.effects.some((e: any) => e.type === "color-flash") && (
-                        <span className="rounded bg-orange-600/90 px-1.5 py-0.5 text-[9px] font-bold text-white">FLASH</span>
-                      )}
-                      {viralEffects.effects.some((e: any) => e.type === "speed-ramp") && (
-                        <span className="rounded bg-green-600/90 px-1.5 py-0.5 text-[9px] font-bold text-white">SPEED</span>
-                      )}
-                      {viralEffects.effects.some((e: any) => e.type === "freeze-zoom") && (
-                        <span className="rounded bg-cyan-600/90 px-1.5 py-0.5 text-[9px] font-bold text-white">FREEZE</span>
                       )}
                     </div>
-                  </div>
-                )}
+                  );
+                })()}
               </div>
             </CardContent>
           </Card>

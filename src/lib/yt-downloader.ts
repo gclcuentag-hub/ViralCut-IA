@@ -18,9 +18,9 @@ export interface DownloadProgress {
 }
 
 /**
- * Descarga un vídeo de YouTube en el navegador.
- * Usa la API del servidor para resolver el stream, luego descarga en el navegador.
- * Si la API falla (YouTube bloquea), devuelve null y la app debe ofrecer alternativas.
+ * Descarga un vídeo de YouTube usando yt-dlp (local) o ytdl-core (servidor).
+ * En local: usa /api/yt-dlp que ejecuta yt-dlp con Python (funciona desde IP residencial).
+ * En Vercel: intenta ytdl-core (normalmente bloqueado por YouTube).
  */
 export async function downloadYouTubeVideo(
   url: string,
@@ -31,85 +31,51 @@ export async function downloadYouTubeVideo(
 ): Promise<DownloadResult | null> {
   const { quality = 720, onProgress } = opts ?? {};
 
-  onProgress?.({ stage: "info", message: "Resolviendo vídeo de YouTube…", ratio: 0 });
+  // Extraer videoId para metadatos
+  const match = url.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/|youtube\.com\/shorts\/)([a-zA-Z0-9_-]{11})/);
+  const videoId = match ? match[1] : null;
 
-  // 1. Llamar a la API del servidor para resolver el stream
-  let streamUrl: string | null = null;
   let title = "Vídeo de YouTube";
-  let thumbnail: string | null = null;
+  let thumbnail = videoId ? `https://img.youtube.com/vi/${videoId}/maxresdefault.jpg` : null;
   let duration = 0;
 
+  // Obtener metadatos via oEmbed
+  if (videoId) {
+    try {
+      const oembedRes = await fetch(`https://www.youtube.com/oembed?url=https://youtu.be/${videoId}&format=json`);
+      if (oembedRes.ok) {
+        const meta = await oembedRes.json();
+        title = meta.title || title;
+        thumbnail = meta.thumbnail || thumbnail;
+      }
+    } catch {
+      // no fatal
+    }
+  }
+
+  onProgress?.({ stage: "info", message: "Descargando vídeo con yt-dlp…", ratio: 0 });
+
+  // Método 1: yt-dlp (local) — el más fiable
+  let blob: Blob | null = null;
+
   try {
-    const res = await fetch("/api/youtube-download", {
+    const res = await fetch("/api/yt-dlp", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ url, quality }),
     });
 
     if (res.ok) {
-      const data = await res.json();
-      if (data.success && data.streamUrl) {
-        streamUrl = data.streamUrl;
-        title = data.title || title;
-        thumbnail = data.thumbnail || null;
-        duration = data.duration || 0;
-      } else if (data.title) {
-        title = data.title;
-        thumbnail = data.thumbnail || null;
-        duration = data.duration || 0;
-      }
-    }
-  } catch {
-    // API falló
-  }
-
-  if (!streamUrl) {
-    onProgress?.({
-      stage: "error",
-      message: "YouTube bloquea la descarga desde el servidor.",
-      ratio: 0,
-    });
-    return null;
-  }
-
-  // 2. Descargar el stream en el navegador
-  onProgress?.({ stage: "downloading", message: "Descargando vídeo…", ratio: 0.1 });
-
-  let blob: Blob | null = null;
-
-  // Intentar descarga directa
-  try {
-    const res = await fetch(streamUrl);
-    if (res.ok && res.body) {
+      // Leer el stream con progreso
       const totalSize = parseInt(res.headers.get("content-length") ?? "0", 10);
-      const reader = res.body.getReader();
-      const chunks: Uint8Array[] = [];
-      let downloaded = 0;
+      const titleHeader = res.headers.get("x-title");
+      const durationHeader = res.headers.get("x-duration");
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value) {
-          chunks.push(value);
-          downloaded += value.length;
-          const ratio = totalSize > 0 ? downloaded / totalSize : 0.1 + (downloaded / (50 * 1024 * 1024)) * 0.8;
-          onProgress?.({
-            stage: "downloading",
-            message: `Descargando… ${formatBytes(downloaded)}`,
-            ratio: Math.min(ratio, 0.95),
-          });
-        }
-      }
+      if (titleHeader) title = decodeURIComponent(titleHeader);
+      if (durationHeader) duration = parseInt(durationHeader, 10) || 0;
 
-      blob = new Blob(chunks as BlobPart[], { type: "video/mp4" });
-    }
-  } catch {
-    // Descarga directa falló (CORS), usar proxy
-    try {
-      const proxyRes = await fetch(`/api/download?stream=${encodeURIComponent(streamUrl)}`);
-      if (proxyRes.ok && proxyRes.body) {
-        const totalSize = parseInt(proxyRes.headers.get("content-length") ?? "0", 10);
-        const reader = proxyRes.body.getReader();
+      if (res.body) {
+        const reader = res.body.getReader();
         const chunks: Uint8Array[] = [];
         let downloaded = 0;
 
@@ -130,15 +96,64 @@ export async function downloadYouTubeVideo(
 
         blob = new Blob(chunks as BlobPart[], { type: "video/mp4" });
       }
+    }
+  } catch {
+    // yt-dlp no disponible (Vercel), intentar método 2
+  }
+
+  // Método 2: ytdl-core (servidor) — fallback
+  if (!blob) {
+    onProgress?.({ stage: "info", message: "Intentando método alternativo…", ratio: 0.1 });
+
+    try {
+      const res = await fetch("/api/youtube-download", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url, quality }),
+      });
+
+      if (res.ok) {
+        const data = await res.json();
+        if (data.success && data.streamUrl) {
+          title = data.title || title;
+          thumbnail = data.thumbnail || thumbnail;
+          duration = data.duration || duration;
+
+          const streamRes = await fetch(data.streamUrl);
+          if (streamRes.ok && streamRes.body) {
+            const totalSize = parseInt(streamRes.headers.get("content-length") ?? "0", 10);
+            const reader = streamRes.body.getReader();
+            const chunks: Uint8Array[] = [];
+            let downloaded = 0;
+
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              if (value) {
+                chunks.push(value);
+                downloaded += value.length;
+                const ratio = totalSize > 0 ? downloaded / totalSize : 0.1 + (downloaded / (50 * 1024 * 1024)) * 0.8;
+                onProgress?.({
+                  stage: "downloading",
+                  message: `Descargando… ${formatBytes(downloaded)}`,
+                  ratio: Math.min(ratio, 0.95),
+                });
+              }
+            }
+
+            blob = new Blob(chunks as BlobPart[], { type: "video/mp4" });
+          }
+        }
+      }
     } catch {
-      // ambos fallaron
+      // método 2 también falló
     }
   }
 
   if (!blob) {
     onProgress?.({
       stage: "error",
-      message: "No se pudo descargar el stream.",
+      message: "No se pudo descargar el vídeo. Ejecuta la app en local con yt-dlp instalado.",
       ratio: 0,
     });
     return null;
